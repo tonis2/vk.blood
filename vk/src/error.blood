@@ -1,8 +1,8 @@
 namespace vk
 
-/// Errors returned by high-level `vk.Vk` operations.
+/// Specific reason a `vk.Vk` operation failed.
 @derive(Eq, Show)
-pub enum Error {
+pub enum ErrorKind {
     LoaderNotFound
     SymbolNotFound { name: str }
     Driver { code: vk.raw.VkError }
@@ -14,9 +14,15 @@ pub enum Error {
     AllocationNoRoom
 }
 
+/// Errors returned by high-level `vk.Vk` operations.
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: ErrorKind
+}
+
 /// Converts a raw Vulkan `VkResult` status code into `fails { Error }` when negative.
 pub fn check_vk_result(code: i32) fails { Error } {
     if code < 0i32 {
-        fail Error.Driver { code: vk.raw.VkError.from_code(code) }
+        fail Error { kind: .Driver { code: vk.raw.VkError.from_code(code) } }
     }
 }

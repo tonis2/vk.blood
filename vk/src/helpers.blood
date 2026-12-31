@@ -25,7 +25,7 @@ pub fn select_physical_device_for_surface(
 ) -> (DeviceSelection, PhysicalDeviceInfo) needs { Vk } fails { Error } {
     let devices = Vk.enumerate_physical_devices(inst)?
     if devices.is_empty() {
-        fail Error.NotSupported { feature: "no Vulkan physical devices found" }
+        fail Error { kind: .NotSupported { feature: "no Vulkan physical devices found" } }
     }
 
     let found = false
@@ -87,7 +87,7 @@ pub fn select_physical_device_for_surface(
     }
 
     if !found {
-        fail Error.NotSupported { feature: "no suitable Vulkan GPU for surface presentation" }
+        fail Error { kind: .NotSupported { feature: "no suitable Vulkan GPU for surface presentation" } }
     }
     (best_sel, best_info)
 }
@@ -395,7 +395,7 @@ pub fn FrameSync.acquire(mut fs: FrameSync, dev: Device, sc: SwapchainHandle) ->
     let slot = fs.current_frame.to_u64()
     let ok = Vk.wait_for_fence(dev, fs.fences.view_linear()[slot], 5_000_000_000u64)?
     if !ok {
-        fail Error.Validation { message: "frame fence timed out" }
+        fail Error { kind: .Validation { message: "frame fence timed out" } }
     }
     Vk.acquire_next_image(dev, sc, 5_000_000_000u64, .Some(fs.image_available.view_linear()[slot]), .None)?
 }

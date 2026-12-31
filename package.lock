@@ -14,8 +14,8 @@ Lock {
       url: "https://github.com/tonis2/window.blood.git"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "46d9651a12d2ce6e9911433698790d34d673ae31"
-      hash: "blake3:b3842e811d92accd327ac218c3abde51588cbd4c783960c6005d8fd422314d1b"
+      commit: "6f6e688db109fcae4b55472e478738a1999a28e3"
+      hash: "blake3:9ee6f44edf65228b8f21c00d64eee645b3dbc5abc57f457138759c8ed8ffc971"
       path: "win"
       allow_ffi: true
     }

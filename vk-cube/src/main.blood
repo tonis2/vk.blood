@@ -103,7 +103,7 @@ priv fn destroy_sc_slot(dev: vk.Device, move slot: Vec<vk.Swapchain>) needs { vk
 
 priv fn take_sc(mut slot: Vec<vk.Swapchain>) -> vk.Swapchain fails { vk.Error } {
     slot.pop_linear() catch {
-        std.NotFound { .. } => fail vk.Error.InvalidHandle { kind: "Swapchain", id: 0u64 }
+        std.NotFound { .. } => fail vk.Error { kind: .InvalidHandle { kind: "Swapchain", id: 0u64 } }
     }
 }
 
@@ -333,10 +333,7 @@ priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio }
                     vk.Vk.free_command_buffer(dev, pool, move cb)
                     true
                 } catch {
-                    vk.Error.LoaderNotFound | vk.Error.SymbolNotFound { .. } | vk.Error.Driver { .. }
-                    | vk.Error.InvalidHandle { .. } | vk.Error.Validation { .. }
-                    | vk.Error.NotSupported { .. } | vk.Error.Utf8Malformed
-                    | vk.Error.BufferOverflow | vk.Error.AllocationNoRoom => false
+                    vk.Error { .. } => false
                 }) {}
                 fail e
             }
@@ -376,68 +373,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             }
         }
     } catch {
-        win.Error.InitFailed { message } => {
-            std.sys.Stdio.eprintln("vk_cube window init failed: $message")
+        win.Error { kind } => {
+            std.sys.Stdio.eprintln("vk_cube window error: $kind")
             1
         }
-        win.Error.BackendUnavailable { backend } => {
-            std.sys.Stdio.eprintln("vk_cube window backend unavailable: $backend")
-            1
-        }
-        win.Error.InvalidHandle { id } => {
-            std.sys.Stdio.eprintln("vk_cube invalid window handle: $id")
-            1
-        }
-        win.Error.SurfaceFailed { message } => {
-            std.sys.Stdio.eprintln("vk_cube surface failed: $message")
-            1
-        }
-        win.Error.NotSupported { feature } => {
-            std.sys.Stdio.eprintln("vk_cube window unsupported: $feature")
-            1
-        }
-        win.Error.Utf8Malformed => {
-            std.sys.Stdio.eprintln("vk_cube window malformed UTF-8")
-            1
-        }
-        vk.Error.LoaderNotFound => {
-            std.sys.Stdio.eprintln("vk_cube: Vulkan loader not found")
-            1
-        }
-        vk.Error.SymbolNotFound(name) => {
-            std.sys.Stdio.eprintln("vk_cube: missing Vulkan symbol $name")
-            1
-        }
-        vk.Error.Driver(code) => {
-            std.sys.Stdio.eprintln("vk_cube: Vulkan driver error $code")
-            1
-        }
-        vk.Error.InvalidHandle { kind, id } => {
-            std.sys.Stdio.eprintln("vk_cube: invalid $kind handle $id")
-            1
-        }
-        vk.Error.Validation(message) => {
-            std.sys.Stdio.eprintln("vk_cube: validation error: $message")
-            1
-        }
-        vk.Error.NotSupported(feature) => {
-            std.sys.Stdio.eprintln("vk_cube: not supported: $feature")
-            1
-        }
-        vk.Error.Utf8Malformed => {
-            std.sys.Stdio.eprintln("vk_cube: malformed UTF-8")
-            1
-        }
-        vk.Error.BufferOverflow => {
-            std.sys.Stdio.eprintln("vk_cube: buffer overflow")
-            1
-        }
-        vk.Error.AllocationNoRoom => {
-            std.sys.Stdio.eprintln("vk_cube: allocation has no room")
+        vk.Error { kind } => {
+            std.sys.Stdio.eprintln("vk_cube vulkan error: $kind")
             1
         }
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("vk_cube: I/O error $kind ($path)")
+            std.sys.Stdio.eprintln("vk_cube I/O error: $kind ($path)")
             1
         }
     }

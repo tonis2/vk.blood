@@ -310,7 +310,7 @@ pub service VkSimTape {
 pub fn select_physical_device(inst: Instance) -> (PhysicalDevice, PhysicalDeviceInfo) needs { Vk } fails { Error } {
     let devices = Vk.enumerate_physical_devices(inst)?
     if devices.is_empty() {
-        fail Error.NotSupported { feature: "no Vulkan physical devices found" }
+        fail Error { kind: .NotSupported { feature: "no Vulkan physical devices found" } }
     }
     let best_dev = devices[0]
     let best_info = Vk.physical_device_info(inst, best_dev)?
@@ -335,7 +335,7 @@ pub fn find_queue_family(families: Vec<QueueFamilyInfo>, required: vk.raw.QueueF
             return fam.index
         }
     }
-    fail Error.NotSupported { feature: "no matching queue family" }
+    fail Error { kind: .NotSupported { feature: "no matching queue family" } }
 }
 
 /// Finds the first memory type compatible with `type_bits` and all bits in `required`.
@@ -346,7 +346,7 @@ pub fn find_memory_type(props: MemoryProperties, type_bits: u32, required: vk.ra
             return mt.index
         }
     }
-    fail Error.NotSupported { feature: "no matching memory type" }
+    fail Error { kind: .NotSupported { feature: "no matching memory type" } }
 }
 
 /// Creates a buffer, allocates compatible memory, and binds them together.

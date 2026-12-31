@@ -127,7 +127,7 @@ priv fn maybe_fault(mut s: SimState, op: SimFaultOp) fails { Error } {
             }
             s.faults[i].remaining -= 1u32
             let err = s.faults[i].err
-            fail Error.Driver { code: err }
+            fail Error { kind: .Driver { code: err } }
         }
     }
 }
@@ -219,7 +219,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn enumerate_physical_devices(inst: Instance) -> Vec<PhysicalDevice> fails { Error } {
         state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
             let out: Vec<PhysicalDevice> = Vec.with_capacity(s.mock_devices.len())
             for md in s.mock_devices {
@@ -233,9 +233,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn physical_device_info(inst: Instance, pdev: PhysicalDevice) -> PhysicalDeviceInfo fails { Error } {
         state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
-            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error { kind: .InvalidHandle { kind: "PhysicalDevice", id: pdev.raw } }
             s.ops.push(.PhysicalDeviceInfo { pdev: pdev.raw })
             clone_info(s.mock_devices[idx].info)
         }
@@ -244,9 +244,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn queue_family_properties(inst: Instance, pdev: PhysicalDevice) -> Vec<QueueFamilyInfo> fails { Error } {
         state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
-            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error { kind: .InvalidHandle { kind: "PhysicalDevice", id: pdev.raw } }
             s.ops.push(.QueueFamilyProperties { pdev: pdev.raw })
             s.mock_devices[idx].queues.clone()
         }
@@ -255,9 +255,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn memory_properties(inst: Instance, pdev: PhysicalDevice) -> MemoryProperties fails { Error } {
         state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
-            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error { kind: .InvalidHandle { kind: "PhysicalDevice", id: pdev.raw } }
             s.ops.push(.MemoryProperties { pdev: pdev.raw })
             clone_mem_props(s.mock_devices[idx].mem)
         }
@@ -266,9 +266,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn device_extensions(inst: Instance, pdev: PhysicalDevice) -> Vec<ExtensionInfo> fails { Error } {
         state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
-            let _ = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            let _ = find_mock_device_idx(s, pdev.raw) ?? fail Error { kind: .InvalidHandle { kind: "PhysicalDevice", id: pdev.raw } }
             s.ops.push(.DeviceExtensions { pdev: pdev.raw })
             [
                 ExtensionInfo { name: "VK_KHR_swapchain", spec_version: 70u32 },
@@ -280,13 +280,13 @@ pub layer Vk.Sim(): Vk, VkSimTape {
 
     fn create_device(inst: Instance, pdev: PhysicalDevice, desc: DeviceDesc) -> Device fails { Error } {
         if desc.queues.is_empty() {
-            fail Error.Validation { message: "DeviceDesc.queues must not be empty" }
+            fail Error { kind: .Validation { message: "DeviceDesc.queues must not be empty" } }
         }
         let id = state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
-            let _ = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            let _ = find_mock_device_idx(s, pdev.raw) ?? fail Error { kind: .InvalidHandle { kind: "PhysicalDevice", id: pdev.raw } }
             maybe_fault(mut s, .CreateDevice)?
             let id = alloc_id(mut s)
             s.devices.insert(id, pdev.raw)
@@ -307,7 +307,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn get_device_queue(dev: Device, family_index: u32, queue_index: u32) -> Queue fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             let id = alloc_id(mut s)
             s.ops.push(.GetDeviceQueue { device: dev.raw, family: family_index, index: queue_index, handle: id })
@@ -319,7 +319,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn device_wait_idle(dev: Device) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.DeviceWaitIdle { device: dev.raw })
         }
@@ -328,7 +328,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn queue_wait_idle(dev: Device, queue: Queue) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.QueueWaitIdle { queue: queue.raw })
         }
@@ -337,7 +337,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_buffer(dev: Device, desc: BufferDesc) -> Buffer fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .CreateBuffer)?
             let id = alloc_id(mut s)
@@ -359,9 +359,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn buffer_memory_requirements(dev: Device, buf: Buffer) -> MemoryRequirements fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            let b = s.buffers.get_view(buf.raw) ?? fail Error.InvalidHandle { kind: "Buffer", id: buf.raw }
+            let b = s.buffers.get_view(buf.raw) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: buf.raw } }
             let aligned_size = ((b.size + 255u64) / 256u64) * 256u64
             let final_size = if aligned_size == 0u64 { 256u64 } else { aligned_size }
             s.ops.push(.BufferMemoryRequirements { buffer: buf.raw, size: final_size })
@@ -372,7 +372,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn allocate_memory(dev: Device, desc: MemoryAllocDesc) -> DeviceMemory fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .AllocateMemory)?
             let id = alloc_id(mut s)
@@ -394,13 +394,13 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn bind_buffer_memory(dev: Device, buf: Buffer, mem: DeviceMemory, offset: u64) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .BindBufferMemory)?
-            let b = s.buffers.get_cloned(buf.raw) ?? fail Error.InvalidHandle { kind: "Buffer", id: buf.raw }
-            let m = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let b = s.buffers.get_cloned(buf.raw) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: buf.raw } }
+            let m = s.memories.get_view(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > m.len() || b.size > m.len() - offset {
-                fail Error.Validation { message: "buffer binding exceeds memory allocation" }
+                fail Error { kind: .Validation { message: "buffer binding exceeds memory allocation" } }
             }
             s.buffers.insert(buf.raw, SimBufferBinding { size: b.size, bound_mem: mem.raw, bound_offset: offset })
             s.ops.push(.BindBufferMemory { buffer: buf.raw, memory: mem.raw, offset })
@@ -410,12 +410,12 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn write_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .WriteMemory)?
-            let storage = s.memories.get_cloned(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let storage = s.memories.get_cloned(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > storage.len() || data.len() > storage.len() - offset {
-                fail Error.Validation { message: "write_mapped_memory out of bounds" }
+                fail Error { kind: .Validation { message: "write_mapped_memory out of bounds" } }
             }
             for i in 0..data.len() {
                 storage[offset + i] = data[i]
@@ -428,12 +428,12 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn read_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .ReadMemory)?
-            let storage = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let storage = s.memories.get_view(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > storage.len() || len > storage.len() - offset {
-                fail Error.Validation { message: "read_mapped_memory out of bounds" }
+                fail Error { kind: .Validation { message: "read_mapped_memory out of bounds" } }
             }
             let out: Vec<u8> = Vec.with_capacity(len)
             for i in 0..len {
@@ -447,7 +447,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_fence(dev: Device, desc: FenceDesc) -> Fence fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .CreateFence)?
             let id = alloc_id(mut s)
@@ -469,10 +469,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn wait_for_fence(dev: Device, fence: Fence, _timeout_ns: u64) -> bool fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .WaitForFence)?
-            let sig = s.fences.get_cloned(fence.raw) ?? fail Error.InvalidHandle { kind: "Fence", id: fence.raw }
+            let sig = s.fences.get_cloned(fence.raw) ?? fail Error { kind: .InvalidHandle { kind: "Fence", id: fence.raw } }
             s.ops.push(.WaitForFence { fence: fence.raw, signaled: sig })
             sig
         }
@@ -481,10 +481,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn reset_fence(dev: Device, fence: Fence) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.fences.contains(fence.raw) {
-                fail Error.InvalidHandle { kind: "Fence", id: fence.raw }
+                fail Error { kind: .InvalidHandle { kind: "Fence", id: fence.raw } }
             }
             s.fences.insert(fence.raw, false)
             s.ops.push(.ResetFence { fence: fence.raw })
@@ -494,9 +494,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn fence_is_signaled(dev: Device, fence: Fence) -> bool fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            let sig = s.fences.get_cloned(fence.raw) ?? fail Error.InvalidHandle { kind: "Fence", id: fence.raw }
+            let sig = s.fences.get_cloned(fence.raw) ?? fail Error { kind: .InvalidHandle { kind: "Fence", id: fence.raw } }
             s.ops.push(.FenceIsSignaled { fence: fence.raw, signaled: sig })
             sig
         }
@@ -505,7 +505,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_semaphore(dev: Device) -> Semaphore fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             let id = alloc_id(mut s)
             s.semaphores.insert(id, true)
@@ -526,7 +526,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_command_pool(dev: Device, desc: CommandPoolDesc) -> CommandPool fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .CreateCommandPool)?
             let id = alloc_id(mut s)
@@ -548,10 +548,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn allocate_command_buffer(dev: Device, pool: CommandPool) -> CommandBuffer fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.pools.contains(pool.raw) {
-                fail Error.InvalidHandle { kind: "CommandPool", id: pool.raw }
+                fail Error { kind: .InvalidHandle { kind: "CommandPool", id: pool.raw } }
             }
             maybe_fault(mut s, .AllocateCommandBuffer)?
             let id = alloc_id(mut s)
@@ -575,7 +575,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
                 let _ = s.cmd_buffers.remove(raw)
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .BeginCommandBuffer) catch {
                 e => {
@@ -592,15 +592,15 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_copy_buffer(dev: Device, mut rec: RecordingCommandBuffer, src: Buffer, dst: Buffer, src_offset: u64, dst_offset: u64, size: u64) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.buffers.contains(src.raw) {
-                fail Error.InvalidHandle { kind: "Buffer", id: src.raw }
+                fail Error { kind: .InvalidHandle { kind: "Buffer", id: src.raw } }
             }
             if !s.buffers.contains(dst.raw) {
-                fail Error.InvalidHandle { kind: "Buffer", id: dst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Buffer", id: dst.raw } }
             }
-            let cb = s.cmd_buffers.get_cloned(rec.raw) ?? fail Error.InvalidHandle { kind: "CommandBuffer", id: rec.raw }
+            let cb = s.cmd_buffers.get_cloned(rec.raw) ?? fail Error { kind: .InvalidHandle { kind: "CommandBuffer", id: rec.raw } }
             cb.copies.push(SimCopyCmd { src: src.raw, dst: dst.raw, src_offset, dst_offset, size })
             s.cmd_buffers.insert(rec.raw, move cb)
             s.ops.push(.CmdCopyBuffer { cmd: rec.raw, src: src.raw, dst: dst.raw, src_offset, dst_offset, size })
@@ -612,7 +612,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
                 let _ = s.cmd_buffers.remove(raw)
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .EndCommandBuffer) catch {
                 e => {
@@ -630,7 +630,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
                 let _ = s.cmd_buffers.remove(raw)
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [] })
             s.ops.push(.ResetCommandBuffer { cmd: raw })
@@ -641,30 +641,30 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn queue_submit_one(dev: Device, queue: Queue, exec: ExecutableCommandBuffer, fence: Option<view Fence>) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .QueueSubmit)?
-            let cb = s.cmd_buffers.get_cloned(exec.raw) ?? fail Error.InvalidHandle { kind: "CommandBuffer", id: exec.raw }
+            let cb = s.cmd_buffers.get_cloned(exec.raw) ?? fail Error { kind: .InvalidHandle { kind: "CommandBuffer", id: exec.raw } }
             for copy in cb.copies {
-                let src_b = s.buffers.get_cloned(copy.src) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.src }
-                let dst_b = s.buffers.get_cloned(copy.dst) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.dst }
+                let src_b = s.buffers.get_cloned(copy.src) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: copy.src } }
+                let dst_b = s.buffers.get_cloned(copy.dst) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: copy.dst } }
                 if src_b.bound_mem == 0u64 || dst_b.bound_mem == 0u64 {
-                    fail Error.Validation { message: "copy buffer not bound to memory" }
+                    fail Error { kind: .Validation { message: "copy buffer not bound to memory" } }
                 }
                 if copy.src_offset > src_b.size || copy.size > src_b.size - copy.src_offset {
-                    fail Error.Validation { message: "src copy range exceeds buffer size" }
+                    fail Error { kind: .Validation { message: "src copy range exceeds buffer size" } }
                 }
                 if copy.dst_offset > dst_b.size || copy.size > dst_b.size - copy.dst_offset {
-                    fail Error.Validation { message: "dst copy range exceeds buffer size" }
+                    fail Error { kind: .Validation { message: "dst copy range exceeds buffer size" } }
                 }
                 let src_base = src_b.bound_offset + copy.src_offset
                 let dst_base = dst_b.bound_offset + copy.dst_offset
                 let staged: Vec<u8> = Vec.with_capacity(copy.size)
-                let src_mem = s.memories.get_view(src_b.bound_mem) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: src_b.bound_mem }
+                let src_mem = s.memories.get_view(src_b.bound_mem) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: src_b.bound_mem } }
                 for i in 0..copy.size {
                     staged.push(src_mem[src_base + i])
                 }
-                let dst_mem = s.memories.get_cloned(dst_b.bound_mem) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: dst_b.bound_mem }
+                let dst_mem = s.memories.get_cloned(dst_b.bound_mem) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: dst_b.bound_mem } }
                 for i in 0..copy.size {
                     dst_mem[dst_base + i] = staged[i]
                 }
@@ -684,12 +684,12 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn map_memory(dev: Device, mem: DeviceMemory, offset: u64, size: u64) -> MappedPtr fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .MapMemory)?
-            let storage = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let storage = s.memories.get_view(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > storage.len() || size > storage.len() - offset {
-                fail Error.Validation { message: "map_memory out of bounds" }
+                fail Error { kind: .Validation { message: "map_memory out of bounds" } }
             }
             s.mapped.insert(mem.raw, size)
             s.ops.push(.MapMemory { memory: mem.raw, offset, size })
@@ -708,18 +708,18 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn write_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            let mapped_size = s.mapped.get_cloned(mem.raw) ?? fail Error.Validation { message: "write_mapped_ptr on unmapped memory" }
+            let mapped_size = s.mapped.get_cloned(mem.raw) ?? fail Error { kind: .Validation { message: "write_mapped_ptr on unmapped memory" } }
             if ptr.raw != mem.raw {
-                fail Error.Validation { message: "MappedPtr does not match DeviceMemory" }
+                fail Error { kind: .Validation { message: "MappedPtr does not match DeviceMemory" } }
             }
             if offset > mapped_size || data.len() > mapped_size - offset {
-                fail Error.Validation { message: "write_mapped_ptr out of bounds" }
+                fail Error { kind: .Validation { message: "write_mapped_ptr out of bounds" } }
             }
-            let storage = s.memories.get_cloned(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let storage = s.memories.get_cloned(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > storage.len() || data.len() > storage.len() - offset {
-                fail Error.Validation { message: "write_mapped_ptr exceeds memory size" }
+                fail Error { kind: .Validation { message: "write_mapped_ptr exceeds memory size" } }
             }
             for i in 0..data.len() {
                 storage[offset + i] = data[i]
@@ -732,18 +732,18 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn read_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            let mapped_size = s.mapped.get_cloned(mem.raw) ?? fail Error.Validation { message: "read_mapped_ptr on unmapped memory" }
+            let mapped_size = s.mapped.get_cloned(mem.raw) ?? fail Error { kind: .Validation { message: "read_mapped_ptr on unmapped memory" } }
             if ptr.raw != mem.raw {
-                fail Error.Validation { message: "MappedPtr does not match DeviceMemory" }
+                fail Error { kind: .Validation { message: "MappedPtr does not match DeviceMemory" } }
             }
             if offset > mapped_size || len > mapped_size - offset {
-                fail Error.Validation { message: "read_mapped_ptr out of bounds" }
+                fail Error { kind: .Validation { message: "read_mapped_ptr out of bounds" } }
             }
-            let storage = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let storage = s.memories.get_view(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > storage.len() || len > storage.len() - offset {
-                fail Error.Validation { message: "read_mapped_ptr exceeds memory size" }
+                fail Error { kind: .Validation { message: "read_mapped_ptr exceeds memory size" } }
             }
             let out: Vec<u8> = Vec.with_capacity(len)
             for i in 0..len {
@@ -757,10 +757,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn buffer_device_address(dev: Device, buf: Buffer) -> u64 fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.buffers.contains(buf.raw) {
-                fail Error.InvalidHandle { kind: "Buffer", id: buf.raw }
+                fail Error { kind: .InvalidHandle { kind: "Buffer", id: buf.raw } }
             }
             let addr = 0x1000_0000_0000u64 + buf.raw * 0x10000u64
             s.ops.push(.BufferDeviceAddress { buffer: buf.raw, address: addr })
@@ -771,7 +771,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_image(dev: Device, desc: ImageDesc) -> Image fails { Error } {
         let id = state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .CreateImage)?
             let id = alloc_id(mut s)
@@ -801,9 +801,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn image_memory_requirements(dev: Device, img: Image) -> MemoryRequirements fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            let ib = s.images.get_view(img.raw) ?? fail Error.InvalidHandle { kind: "Image", id: img.raw }
+            let ib = s.images.get_view(img.raw) ?? fail Error { kind: .InvalidHandle { kind: "Image", id: img.raw } }
             s.ops.push(.ImageMemoryRequirements { image: img.raw, size: ib.size })
             MemoryRequirements { size: ib.size, alignment: 256u64, memory_type_bits: 0b111u32 }
         }
@@ -812,13 +812,13 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn bind_image_memory(dev: Device, img: Image, mem: DeviceMemory, offset: u64) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .BindImageMemory)?
-            let ib = s.images.get_cloned(img.raw) ?? fail Error.InvalidHandle { kind: "Image", id: img.raw }
-            let m = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            let ib = s.images.get_cloned(img.raw) ?? fail Error { kind: .InvalidHandle { kind: "Image", id: img.raw } }
+            let m = s.memories.get_view(mem.raw) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: mem.raw } }
             if offset > m.len() || ib.size > m.len() - offset {
-                fail Error.Validation { message: "image binding exceeds memory allocation" }
+                fail Error { kind: .Validation { message: "image binding exceeds memory allocation" } }
             }
             s.images.insert(img.raw, SimImageBinding {
                 width: ib.width
@@ -876,23 +876,23 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .QueueSubmit)?
-            let cb = s.cmd_buffers.get_cloned(exec.raw) ?? fail Error.InvalidHandle { kind: "CommandBuffer", id: exec.raw }
+            let cb = s.cmd_buffers.get_cloned(exec.raw) ?? fail Error { kind: .InvalidHandle { kind: "CommandBuffer", id: exec.raw } }
             for copy in cb.copies {
-                let src_b = s.buffers.get_view(copy.src) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.src }
+                let src_b = s.buffers.get_view(copy.src) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: copy.src } }
                 let src_mem_id = src_b.bound_mem
                 let src_base = src_b.bound_offset
-                let dst_b = s.buffers.get_view(copy.dst) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.dst }
+                let dst_b = s.buffers.get_view(copy.dst) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: copy.dst } }
                 let dst_mem_id = dst_b.bound_mem
                 let dst_base = dst_b.bound_offset
-                let src_mem = s.memories.get_cloned(src_mem_id) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: src_mem_id }
+                let src_mem = s.memories.get_cloned(src_mem_id) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: src_mem_id } }
                 let slice: Vec<u8> = Vec.with_capacity(copy.size)
                 for i in 0..copy.size {
                     slice.push(src_mem[src_base + copy.src_offset + i])
                 }
-                let dst_mem = s.memories.remove(dst_mem_id) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: dst_mem_id }
+                let dst_mem = s.memories.remove(dst_mem_id) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: dst_mem_id } }
                 for i in 0..copy.size {
                     dst_mem[dst_base + copy.dst_offset + i] = slice[i]
                 }
@@ -914,7 +914,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn adopt_surface(inst: Instance, raw_handle: u64) -> Surface fails { Error } {
         state.with { mut s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
             let id = if raw_handle == 0u64 { alloc_id(mut s) } else { raw_handle }
             s.surfaces.insert(id, inst.raw)
@@ -934,10 +934,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn surface_support(inst: Instance, _pdev: PhysicalDevice, _queue_family: u32, surface: Surface) -> bool fails { Error } {
         state.with { s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
             if !s.surfaces.contains(surface.raw) {
-                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+                fail Error { kind: .InvalidHandle { kind: "Surface", id: surface.raw } }
             }
             true
         }
@@ -946,10 +946,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn surface_capabilities(inst: Instance, _pdev: PhysicalDevice, surface: Surface) -> SurfaceCapabilities fails { Error } {
         state.with { s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
             if !s.surfaces.contains(surface.raw) {
-                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+                fail Error { kind: .InvalidHandle { kind: "Surface", id: surface.raw } }
             }
             SurfaceCapabilities {
                 min_image_count: 2u32
@@ -967,10 +967,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn surface_formats(inst: Instance, _pdev: PhysicalDevice, surface: Surface) -> Vec<SurfaceFormat> fails { Error } {
         state.with { s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
             if !s.surfaces.contains(surface.raw) {
-                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+                fail Error { kind: .InvalidHandle { kind: "Surface", id: surface.raw } }
             }
             [SurfaceFormat {
                 format: vk.raw.FORMAT_B8G8R8A8_UNORM
@@ -982,10 +982,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn surface_present_modes(inst: Instance, _pdev: PhysicalDevice, surface: Surface) -> Vec<vk.raw.PresentModeKHR> fails { Error } {
         state.with { s =>
             if !s.instances.contains(inst.raw) {
-                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+                fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
             }
             if !s.surfaces.contains(surface.raw) {
-                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+                fail Error { kind: .InvalidHandle { kind: "Surface", id: surface.raw } }
             }
             [vk.raw.PRESENT_MODE_FIFO_KHR, vk.raw.PRESENT_MODE_MAILBOX_KHR]
         }
@@ -999,10 +999,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) -> SwapchainHandle fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.surfaces.contains(surface.raw) {
-                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+                fail Error { kind: .InvalidHandle { kind: "Surface", id: surface.raw } }
             }
             maybe_fault(mut s, .CreateSwapchain)?
             let id = alloc_id(mut s)
@@ -1030,9 +1030,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn swapchain_images(dev: Device, swapchain: SwapchainHandle) -> Vec<SwapchainImage> fails { Error } {
         state.with { s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            let imgs = s.swapchains.get_view(swapchain.raw) ?? fail Error.InvalidHandle { kind: "Swapchain", id: swapchain.raw }
+            let imgs = s.swapchains.get_view(swapchain.raw) ?? fail Error { kind: .InvalidHandle { kind: "Swapchain", id: swapchain.raw } }
             let out: Vec<SwapchainImage> = Vec.with_capacity(imgs.len())
             for i in 0..imgs.len() {
                 out.push(SwapchainImage { raw: imgs[i] })
@@ -1050,21 +1050,21 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) -> AcquireResult fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             let count = match s.swapchains.get_view(swapchain.raw) {
                 .Some(imgs) => imgs.len().to_u32()
-                .None => fail Error.InvalidHandle { kind: "Swapchain", id: swapchain.raw }
+                .None => fail Error { kind: .InvalidHandle { kind: "Swapchain", id: swapchain.raw } }
             }
             let fault_out_of_date = try {
                 maybe_fault(mut s, .AcquireNextImage)?
                 false
             } catch {
-                Error.Driver { code } => {
+                Error { kind: .Driver { code } } => {
                     if code == .OutOfDateKhr {
                         true
                     } else {
-                        fail Error.Driver { code }
+                        fail Error { kind: .Driver { code } }
                     }
                 }
                 other => fail other
@@ -1095,20 +1095,20 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) -> PresentResult fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.swapchains.contains(swapchain.raw) {
-                fail Error.InvalidHandle { kind: "Swapchain", id: swapchain.raw }
+                fail Error { kind: .InvalidHandle { kind: "Swapchain", id: swapchain.raw } }
             }
             let fault_out_of_date = try {
                 maybe_fault(mut s, .QueuePresent)?
                 false
             } catch {
-                Error.Driver { code } => {
+                Error { kind: .Driver { code } } => {
                     if code == .OutOfDateKhr {
                         true
                     } else {
-                        fail Error.Driver { code }
+                        fail Error { kind: .Driver { code } }
                     }
                 }
                 other => fail other
@@ -1124,7 +1124,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_image_view(dev: Device, image: Image, _desc: ImageViewDesc) -> ImageView fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             let id = alloc_id(mut s)
             s.image_views.insert(id, image.raw)
@@ -1136,7 +1136,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_swapchain_image_view(dev: Device, image: SwapchainImage, _desc: ImageViewDesc) -> ImageView fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             let id = alloc_id(mut s)
             s.image_views.insert(id, image.raw)
@@ -1156,7 +1156,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_render_pass(dev: Device, _desc: RenderPassDesc) -> RenderPass fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             maybe_fault(mut s, .CreateRenderPass)?
             let id = alloc_id(mut s)
@@ -1183,13 +1183,13 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) -> Framebuffer fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.render_passes.contains(rp.raw) {
-                fail Error.InvalidHandle { kind: "RenderPass", id: rp.raw }
+                fail Error { kind: .InvalidHandle { kind: "RenderPass", id: rp.raw } }
             }
             if !s.image_views.contains(color_view.raw) {
-                fail Error.InvalidHandle { kind: "ImageView", id: color_view.raw }
+                fail Error { kind: .InvalidHandle { kind: "ImageView", id: color_view.raw } }
             }
             let id = alloc_id(mut s)
             s.framebuffers.insert(id, rp.raw)
@@ -1209,10 +1209,10 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_shader_module(dev: Device, spirv_words: [u32]) -> ShaderModule fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if spirv_words.is_empty() {
-                fail Error.Validation { message: "empty SPIR-V shader module" }
+                fail Error { kind: .Validation { message: "empty SPIR-V shader module" } }
             }
             let id = alloc_id(mut s)
             s.shader_modules.insert(id, spirv_words.len())
@@ -1232,7 +1232,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn create_pipeline_layout(dev: Device, _desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             let id = alloc_id(mut s)
             s.pipeline_layouts.insert(id, true)
@@ -1259,16 +1259,16 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) -> Pipeline fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             if !s.render_passes.contains(rp.raw) {
-                fail Error.InvalidHandle { kind: "RenderPass", id: rp.raw }
+                fail Error { kind: .InvalidHandle { kind: "RenderPass", id: rp.raw } }
             }
             if !s.pipeline_layouts.contains(layout.raw) {
-                fail Error.InvalidHandle { kind: "PipelineLayout", id: layout.raw }
+                fail Error { kind: .InvalidHandle { kind: "PipelineLayout", id: layout.raw } }
             }
             if !s.shader_modules.contains(vert_shader.raw) || !s.shader_modules.contains(frag_shader.raw) {
-                fail Error.InvalidHandle { kind: "ShaderModule", id: vert_shader.raw }
+                fail Error { kind: .InvalidHandle { kind: "ShaderModule", id: vert_shader.raw } }
             }
             maybe_fault(mut s, .CreateGraphicsPipeline)?
             let id = alloc_id(mut s)
@@ -1297,7 +1297,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdBeginRenderPass { cmd: rec.raw, render_pass: rp.raw, framebuffer: fb.raw })
         }
@@ -1306,7 +1306,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_end_render_pass(dev: Device, mut rec: RecordingCommandBuffer) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdEndRenderPass { cmd: rec.raw })
         }
@@ -1315,7 +1315,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_bind_graphics_pipeline(dev: Device, mut rec: RecordingCommandBuffer, pipe: Pipeline) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdBindGraphicsPipeline { cmd: rec.raw, pipeline: pipe.raw })
         }
@@ -1324,7 +1324,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_set_viewport(dev: Device, mut rec: RecordingCommandBuffer, _vp: ViewportDesc) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdSetViewport { cmd: rec.raw })
         }
@@ -1333,7 +1333,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_set_scissor(dev: Device, mut rec: RecordingCommandBuffer, _sc: Rect2DDesc) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdSetScissor { cmd: rec.raw })
         }
@@ -1342,7 +1342,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_bind_vertex_buffer(dev: Device, mut rec: RecordingCommandBuffer, binding: u32, buf: Buffer, offset: u64) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdBindVertexBuffer { cmd: rec.raw, binding, buffer: buf.raw, offset })
         }
@@ -1351,7 +1351,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_bind_index_buffer(dev: Device, mut rec: RecordingCommandBuffer, buf: Buffer, offset: u64, _index_type: vk.raw.IndexType) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdBindIndexBuffer { cmd: rec.raw, buffer: buf.raw, offset })
         }
@@ -1367,7 +1367,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdPushConstants { cmd: rec.raw, layout: layout.raw, offset, size: data.len().to_u32() })
         }
@@ -1376,7 +1376,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn cmd_draw(dev: Device, mut rec: RecordingCommandBuffer, vertex_count: u32, instance_count: u32, _first_vertex: u32, _first_instance: u32) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdDraw { cmd: rec.raw, vertex_count, instance_count })
         }
@@ -1393,7 +1393,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     ) fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
-                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdDrawIndexed { cmd: rec.raw, index_count, instance_count })
         }

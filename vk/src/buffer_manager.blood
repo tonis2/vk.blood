@@ -40,7 +40,7 @@ pub fn LocalBuffer.push(mut lb: LocalBuffer, bytes: [u8]) {
 
 pub fn LocalBuffer.read(lb: LocalBuffer, offset: u64, len: u64) -> Vec<u8> fails { Error } {
     if offset > lb.data.len() || len > lb.data.len() - offset {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
     let out: Vec<u8> = Vec.with_capacity(len)
     for i in 0..len {
@@ -123,15 +123,15 @@ pub fn BufferManager.alloc(
     initial_data: Option<[u8]>,
 ) -> Region needs { Vk } fails { Error } {
     if alignment == 0u64 {
-        fail Error.Validation { message: "Region alignment must be at least 1" }
+        fail Error { kind: .Validation { message: "Region alignment must be at least 1" } }
     }
     let idx = pool_idx.to_u64()
     if idx >= bm.refs.len() {
-        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+        fail Error { kind: .InvalidHandle { kind: "BufferPool", id: idx } }
     }
     if initial_data is .Some(init_check) {
         if init_check.len() > size {
-            fail Error.BufferOverflow
+            fail Error { kind: .BufferOverflow }
         }
     }
 
@@ -139,7 +139,7 @@ pub fn BufferManager.alloc(
     if pref.is_gpu {
         let offset = align_up(bm.gpu_pools[pref.slot].used_size, alignment)
         if offset > bm.gpu_pools[pref.slot].size || size > bm.gpu_pools[pref.slot].size - offset {
-            fail Error.BufferOverflow
+            fail Error { kind: .BufferOverflow }
         }
         if initial_data is .Some(bytes) {
             match bm.gpu_pools[pref.slot].gpu_type {
@@ -170,7 +170,7 @@ pub fn BufferManager.push_bytes(
     data: [u8],
 ) needs { Vk } fails { Error } {
     if reg.used_size > reg.size || data.len() > reg.size - reg.used_size {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
     bm.write_bytes(mut alloc, dev, reg, reg.used_size, data)?
     reg.used_size += data.len()
@@ -186,11 +186,11 @@ pub fn BufferManager.write_bytes(
     data: [u8],
 ) needs { Vk } fails { Error } {
     if offset > reg.size || data.len() > reg.size - offset {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
     let idx = reg.pool.to_u64()
     if idx >= bm.refs.len() {
-        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+        fail Error { kind: .InvalidHandle { kind: "BufferPool", id: idx } }
     }
     let abs_off = reg.offset + offset
     let pref = bm.refs[idx]
@@ -214,11 +214,11 @@ pub fn BufferManager.read_bytes(
     len: u64,
 ) -> Vec<u8> needs { Vk } fails { Error } {
     if offset > reg.size || len > reg.size - offset {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
     let idx = reg.pool.to_u64()
     if idx >= bm.refs.len() {
-        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+        fail Error { kind: .InvalidHandle { kind: "BufferPool", id: idx } }
     }
     let abs_off = reg.offset + offset
     let pref = bm.refs[idx]
@@ -233,7 +233,7 @@ pub fn BufferManager.read_bytes(
 pub fn BufferManager.region_address(bm: BufferManager, reg: Region) -> u64 fails { Error } {
     let idx = reg.pool.to_u64()
     if idx >= bm.refs.len() {
-        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+        fail Error { kind: .InvalidHandle { kind: "BufferPool", id: idx } }
     }
     let pref = bm.refs[idx]
     if pref.is_gpu {
@@ -254,13 +254,13 @@ pub fn BufferManager.copy_pool_to_alloc(
 ) needs { Vk } fails { Error } {
     let idx = pool_idx.to_u64()
     if idx >= bm.refs.len() {
-        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+        fail Error { kind: .InvalidHandle { kind: "BufferPool", id: idx } }
     }
     let pref = bm.refs[idx]
     if pref.is_gpu {
         alloc.single_time_copy(dev, alloc.transfer_queue, bm.gpu_pools.view_linear()[pref.slot].buffer, dst.buffer, 0u64, 0u64, size)?
     } else {
-        fail Error.Validation { message: "cannot GPU-copy from a CPU LocalBuffer pool" }
+        fail Error { kind: .Validation { message: "cannot GPU-copy from a CPU LocalBuffer pool" } }
     }
 }
 

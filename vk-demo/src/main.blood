@@ -85,10 +85,7 @@ priv fn run_demo() needs { vk.Vk, std.sys.Stdio } fails { vk.Error, std.sys.IoEr
                 vk.Vk.free_command_buffer(dev, pool, move cb)
                 true
             } catch {
-                vk.Error.LoaderNotFound | vk.Error.SymbolNotFound { .. } | vk.Error.Driver { .. }
-                | vk.Error.InvalidHandle { .. } | vk.Error.Validation { .. }
-                | vk.Error.NotSupported { .. } | vk.Error.Utf8Malformed
-                | vk.Error.BufferOverflow | vk.Error.AllocationNoRoom => false
+                vk.Error { .. } => false
             }) {}
             fail e
         }
@@ -107,10 +104,7 @@ priv fn run_demo() needs { vk.Vk, std.sys.Stdio } fails { vk.Error, std.sys.IoEr
                 vk.Vk.free_command_buffer(dev, pool, move cb)
                 true
             } catch {
-                vk.Error.LoaderNotFound | vk.Error.SymbolNotFound { .. } | vk.Error.Driver { .. }
-                | vk.Error.InvalidHandle { .. } | vk.Error.Validation { .. }
-                | vk.Error.NotSupported { .. } | vk.Error.Utf8Malformed
-                | vk.Error.BufferOverflow | vk.Error.AllocationNoRoom => false
+                vk.Error { .. } => false
             }) {}
             fail e
         }
@@ -181,48 +175,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             0
         }
     } catch {
-        vk.Error.LoaderNotFound => {
-            std.sys.Stdio.eprintln("vk_demo: Vulkan loader not found")
-            1
-        }
-        vk.Error.SymbolNotFound(name) => {
-            std.sys.Stdio.eprintln("vk_demo: missing Vulkan symbol $name")
-            1
-        }
-        vk.Error.Driver(code) => {
-            std.sys.Stdio.eprintln("vk_demo: Vulkan driver error $code")
-            1
-        }
-        vk.Error.InvalidHandle { kind, id } => {
-            std.sys.Stdio.eprintln("vk_demo: invalid $kind handle $id")
-            1
-        }
-        vk.Error.Validation(message) => {
-            std.sys.Stdio.eprintln("vk_demo: validation error: $message")
-            1
-        }
-        vk.Error.NotSupported(feature) => {
-            std.sys.Stdio.eprintln("vk_demo: not supported: $feature")
-            1
-        }
-        vk.Error.Utf8Malformed => {
-            std.sys.Stdio.eprintln("vk_demo: malformed UTF-8")
-            1
-        }
-        vk.Error.BufferOverflow => {
-            std.sys.Stdio.eprintln("vk_demo: buffer overflow")
-            1
-        }
-        vk.Error.AllocationNoRoom => {
-            std.sys.Stdio.eprintln("vk_demo: allocation has no room")
+        vk.Error { kind } => {
+            std.sys.Stdio.eprintln("vk_demo vulkan error: $kind")
             1
         }
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("vk_demo: I/O error $kind ($path)")
+            std.sys.Stdio.eprintln("vk_demo I/O error: $kind ($path)")
             1
         }
         std.Malformed { at } => {
-            std.sys.Stdio.eprintln("vk_demo: malformed UTF-8 at $at")
+            std.sys.Stdio.eprintln("vk_demo malformed UTF-8 at $at")
             1
         }
     }

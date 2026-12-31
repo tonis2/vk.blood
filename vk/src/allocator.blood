@@ -268,9 +268,9 @@ priv fn new_page(
     let mem = try {
         Vk.allocate_memory(dev, desc)?
     } catch {
-        Error.Driver(first_err) => {
+        Error { kind: .Driver { code: first_err } } => {
             if alloc.trim(dev) == 0u64 {
-                fail Error.Driver { code: first_err }
+                fail Error { kind: .Driver { code: first_err } }
             }
             Vk.allocate_memory(dev, desc)?
         }
@@ -361,7 +361,7 @@ priv fn place_alloc(
             alloc.pages[idx].last_used = alloc.frame
             (alloc.pages[idx].page_id, placed.0, placed.1)
         }
-        .None => fail Error.AllocationNoRoom
+        .None => fail Error { kind: .AllocationNoRoom }
     }
 }
 
@@ -507,7 +507,7 @@ pub fn MemoryAllocator.new_buffer(
     let padding = placed.2
 
     let bind_res = try {
-        let pidx = find_page_index(alloc, page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: page_id }
+        let pidx = find_page_index(alloc, page_id) ?? fail Error { kind: .InvalidHandle { kind: "MemoryPage", id: page_id } }
         Vk.bind_buffer_memory(dev, buf, alloc.pages[pidx].memory, page_offset)?
         true
     } catch {
@@ -600,7 +600,7 @@ pub fn MemoryAllocator.new_image(
     let padding = placed.2
 
     let _ = try {
-        let pidx = find_page_index(alloc, page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: page_id }
+        let pidx = find_page_index(alloc, page_id) ?? fail Error { kind: .InvalidHandle { kind: "MemoryPage", id: page_id } }
         Vk.bind_image_memory(dev, img, alloc.pages[pidx].memory, page_offset)?
         true
     } catch {
@@ -630,11 +630,11 @@ pub fn MemoryAllocator.upload_buffer(
     data: [u8],
 ) needs { Vk } fails { Error } {
     if offset > buf.size || data.len() > buf.size - offset {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
-    let pidx = find_page_index(alloc, buf.page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: buf.page_id }
+    let pidx = find_page_index(alloc, buf.page_id) ?? fail Error { kind: .InvalidHandle { kind: "MemoryPage", id: buf.page_id } }
     let view = alloc.pages.view_linear()
-    let ptr = view[pidx].mapped ?? fail Error.Validation { message: "upload_buffer on non-host-visible page" }
+    let ptr = view[pidx].mapped ?? fail Error { kind: .Validation { message: "upload_buffer on non-host-visible page" } }
     Vk.write_mapped_ptr(dev, ptr, view[pidx].memory, buf.page_offset + offset, data)?
 }
 
@@ -658,11 +658,11 @@ pub fn MemoryAllocator.read_buffer(
     len: u64,
 ) -> Vec<u8> needs { Vk } fails { Error } {
     if offset > buf.size || len > buf.size - offset {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
-    let pidx = find_page_index(alloc, buf.page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: buf.page_id }
+    let pidx = find_page_index(alloc, buf.page_id) ?? fail Error { kind: .InvalidHandle { kind: "MemoryPage", id: buf.page_id } }
     let view = alloc.pages.view_linear()
-    let ptr = view[pidx].mapped ?? fail Error.Validation { message: "read_buffer on non-host-visible page" }
+    let ptr = view[pidx].mapped ?? fail Error { kind: .Validation { message: "read_buffer on non-host-visible page" } }
     Vk.read_mapped_ptr(dev, ptr, view[pidx].memory, buf.page_offset + offset, len)?
 }
 
@@ -690,10 +690,7 @@ pub fn MemoryAllocator.single_time_copy(
                 Vk.free_command_buffer(dev, alloc.transfer_pool, move cb)
                 true
             } catch {
-                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-                | Error.InvalidHandle { .. } | Error.Validation { .. }
-                | Error.NotSupported { .. } | Error.Utf8Malformed
-                | Error.BufferOverflow | Error.AllocationNoRoom => false
+                Error { .. } => false
             }) {}
             fail e
         }
@@ -703,7 +700,7 @@ pub fn MemoryAllocator.single_time_copy(
         Vk.queue_submit_one(dev, queue, exec, .Some(fence))?
         let done = Vk.wait_for_fence(dev, fence, 5_000_000_000u64)?
         if !done {
-            fail Error.Validation { message: "staging transfer fence timed out" }
+            fail Error { kind: .Validation { message: "staging transfer fence timed out" } }
         }
         true
     } catch {
@@ -713,10 +710,7 @@ pub fn MemoryAllocator.single_time_copy(
                 Vk.free_command_buffer(dev, alloc.transfer_pool, move cb)
                 true
             } catch {
-                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-                | Error.InvalidHandle { .. } | Error.Validation { .. }
-                | Error.NotSupported { .. } | Error.Utf8Malformed
-                | Error.BufferOverflow | Error.AllocationNoRoom => false
+                Error { .. } => false
             }) {}
             fail e
         }
@@ -761,7 +755,7 @@ pub fn MemoryAllocator.upload_from_stage(
     dst_offset: u64,
 ) needs { Vk } fails { Error } {
     if dst_offset > buf.size || data.len() > buf.size - dst_offset {
-        fail Error.BufferOverflow
+        fail Error { kind: .BufferOverflow }
     }
     alloc.stage_upload_at(dev, buf.buffer, data, dst_offset, .None)?
 }
@@ -834,10 +828,7 @@ pub fn MemoryAllocator.sync(mut alloc: MemoryAllocator, dev: Device, wait_idle: 
             Vk.device_wait_idle(dev)?
             true
         } catch {
-            Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-            | Error.InvalidHandle { .. } | Error.Validation { .. }
-            | Error.NotSupported { .. } | Error.Utf8Malformed
-            | Error.BufferOverflow | Error.AllocationNoRoom => false
+            Error { .. } => false
         }
     }
     alloc.frame += 1u64

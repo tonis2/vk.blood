@@ -136,10 +136,7 @@ test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" 
                     Vk.free_command_buffer(dev, pool, move cb)
                     true
                 } catch {
-                    Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-                    | Error.InvalidHandle { .. } | Error.Validation { .. }
-                    | Error.NotSupported { .. } | Error.Utf8Malformed
-                    | Error.BufferOverflow | Error.AllocationNoRoom => false
+                    Error { .. } => false
                 }) {}
                 fail e
             }
@@ -154,10 +151,7 @@ test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" 
                     Vk.free_command_buffer(dev, pool, move cb)
                     true
                 } catch {
-                    Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-                    | Error.InvalidHandle { .. } | Error.Validation { .. }
-                    | Error.NotSupported { .. } | Error.Utf8Malformed
-                    | Error.BufferOverflow | Error.AllocationNoRoom => false
+                    Error { .. } => false
                 }) {}
                 fail e
             }
@@ -166,7 +160,7 @@ test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" 
         let cmd2 = Vk.reset_command_buffer(dev, move exec)?
         Vk.free_command_buffer(dev, pool, move cmd2)
 
-        let old_sc = sc_slot.pop_linear() catch { std.NotFound { .. } => fail Error.InvalidHandle { kind: "Swapchain", id: 0u64 } }
+        let old_sc = sc_slot.pop_linear() catch { std.NotFound { .. } => fail Error { kind: .InvalidHandle { kind: "Swapchain", id: 0u64 } } }
         let sc2 = Swapchain.recreate(move old_sc, inst, sel.pdev, dev, surface, 1024u32, 768u32, rp)?
         assert sc2.image_count() >= 2u32
         sc_slot.push_linear(move sc2)
@@ -201,7 +195,7 @@ test "sim fault injection on swapchain, acquire out-of-date, and pipeline leaks 
             Swapchain.destroy(dev, move sc)
             false
         } catch {
-            Error.Driver(_) => true
+            Error { kind: .Driver { .. } } => true
             other => fail other
         }
         assert sc_failed
@@ -229,7 +223,7 @@ test "sim fault injection on swapchain, acquire out-of-date, and pipeline leaks 
             Vk.destroy_pipeline(dev, move p)
             false
         } catch {
-            Error.Driver(_) => true
+            Error { kind: .Driver { .. } } => true
             other => fail other
         }
         assert pipe_failed

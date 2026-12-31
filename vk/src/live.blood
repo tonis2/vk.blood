@@ -135,12 +135,12 @@ priv fn open_live_state(paths: Vec<str>) -> std.sync.Mutex<LiveState> needs { st
         }
     }
     if lib == 0u64 {
-        fail Error.LoaderNotFound
+        fail Error { kind: .LoaderNotFound }
     }
     let gipa = VkShim.dlsym(lib, c"vkGetInstanceProcAddr")
     if gipa == 0u64 {
         VkShim.dlclose(lib)
-        fail Error.SymbolNotFound { name: "vkGetInstanceProcAddr" }
+        fail Error { kind: .SymbolNotFound { name: "vkGetInstanceProcAddr" } }
     }
     let global = vk.raw.GlobalTable.load(gipa)
     std.sync.Mutex.new(LiveState {
@@ -163,7 +163,7 @@ priv fn close_live_state(state: std.sync.Mutex<LiveState>) needs { VkShim } {
 
 priv fn require_fp(fp: u64, name: str) -> u64 fails { Error } {
     if fp == 0u64 {
-        fail Error.SymbolNotFound { name: name.clone() }
+        fail Error { kind: .SymbolNotFound { name: name.clone() } }
     }
     fp
 }
@@ -172,7 +172,7 @@ priv fn get_inst_table(state: std.sync.Mutex<LiveState>, inst_raw: u64) -> vk.ra
     state.with { s =>
         match s.instances.get_cloned(inst_raw) {
             .Some(t) => t
-            .None => fail Error.InvalidHandle { kind: "Instance", id: inst_raw }
+            .None => fail Error { kind: .InvalidHandle { kind: "Instance", id: inst_raw } }
         }
     }
 }
@@ -181,7 +181,7 @@ priv fn get_dev_table(state: std.sync.Mutex<LiveState>, dev_raw: u64) -> vk.raw.
     state.with { s =>
         match s.devices.get_cloned(dev_raw) {
             .Some(t) => t
-            .None => fail Error.InvalidHandle { kind: "Device", id: dev_raw }
+            .None => fail Error { kind: .InvalidHandle { kind: "Device", id: dev_raw } }
         }
     }
 }
@@ -491,7 +491,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn create_device(inst: Instance, pdev: PhysicalDevice, desc: DeviceDesc) -> Device fails { Error } {
         if desc.queues.is_empty() {
-            fail Error.Validation { message: "DeviceDesc.queues must not be empty" }
+            fail Error { kind: .Validation { message: "DeviceDesc.queues must not be empty" } }
         }
         let it = get_inst_table(state, inst.raw)?
         let fp = require_fp(it.create_device, "vkCreateDevice")?
@@ -500,7 +500,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         let qcis: Vec<vk.raw.DeviceQueueCreateInfo> = Vec.with_capacity(desc.queues.len())
         for qr in desc.queues {
             if qr.priorities.is_empty() {
-                fail Error.Validation { message: "QueueRequest.priorities must not be empty" }
+                fail Error { kind: .Validation { message: "QueueRequest.priorities must not be empty" } }
             }
             let pbuf = qr.priorities.clone()
             let paddr = VkShim.addr_f32s(pbuf)
@@ -678,7 +678,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         let mapped_addr = pp_data[0]
         keep(pp_data)
         if mapped_addr == 0u64 {
-            fail Error.Validation { message: "vkMapMemory returned NULL" }
+            fail Error { kind: .Validation { message: "vkMapMemory returned NULL" } }
         }
         MappedPtr { raw: mapped_addr }
     }
@@ -695,7 +695,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     fn write_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
         if data.len() == 0u64 { return }
         if ptr.raw == 0u64 {
-            fail Error.Validation { message: "write_mapped_ptr called with null MappedPtr" }
+            fail Error { kind: .Validation { message: "write_mapped_ptr called with null MappedPtr" } }
         }
         let _dt = get_dev_table(state, dev.raw)?
         let _mem_raw = mem.raw
@@ -707,7 +707,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     fn read_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
         if len == 0u64 { return [] }
         if ptr.raw == 0u64 {
-            fail Error.Validation { message: "read_mapped_ptr called with null MappedPtr" }
+            fail Error { kind: .Validation { message: "read_mapped_ptr called with null MappedPtr" } }
         }
         let _dt = get_dev_table(state, dev.raw)?
         let _mem_raw = mem.raw
@@ -798,7 +798,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         keep(pp_data)
         if mapped_addr == 0u64 {
             vk.raw.VkIndirect.vk_unmap_memory(unmap_fp, dev.raw, mem.raw)
-            fail Error.Validation { message: "vkMapMemory returned NULL" }
+            fail Error { kind: .Validation { message: "vkMapMemory returned NULL" } }
         }
         let src_addr = VkShim.addr_u8s(data)
         VkShim.memcpy(mapped_addr, src_addr, data.len())
@@ -819,7 +819,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         keep(pp_data)
         if mapped_addr == 0u64 {
             vk.raw.VkIndirect.vk_unmap_memory(unmap_fp, dev.raw, mem.raw)
-            fail Error.Validation { message: "vkMapMemory returned NULL" }
+            fail Error { kind: .Validation { message: "vkMapMemory returned NULL" } }
         }
         let out: Vec<u8> = Vec.filled(len, 0u8)
         let out_mut = out.view_of_mut()
@@ -993,7 +993,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         keep(bi_buf)
         if rc < 0i32 {
             live_free_cb(state, dev.raw, pool_raw, raw)
-            fail Error.Driver { code: vk.raw.VkError.from_code(rc) }
+            fail Error { kind: .Driver { code: vk.raw.VkError.from_code(rc) } }
         }
         RecordingCommandBuffer { raw, pool_raw }
     }
@@ -1027,7 +1027,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         let rc = vk.raw.VkIndirect.vk_end_command_buffer(fp, raw)
         if rc < 0i32 {
             live_free_cb(state, dev.raw, pool_raw, raw)
-            fail Error.Driver { code: vk.raw.VkError.from_code(rc) }
+            fail Error { kind: .Driver { code: vk.raw.VkError.from_code(rc) } }
         }
         ExecutableCommandBuffer { raw, pool_raw }
     }
@@ -1053,7 +1053,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         let rc = vk.raw.VkIndirect.vk_reset_command_buffer(fp, raw, 0u32)
         if rc < 0i32 {
             live_free_cb(state, dev.raw, pool_raw, raw)
-            fail Error.Driver { code: vk.raw.VkError.from_code(rc) }
+            fail Error { kind: .Driver { code: vk.raw.VkError.from_code(rc) } }
         }
         CommandBuffer { raw, pool_raw }
     }
@@ -1129,7 +1129,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     fn adopt_surface(inst: Instance, raw_handle: u64) -> Surface fails { Error } {
         let _it = get_inst_table(state, inst.raw)?
         if raw_handle == 0u64 {
-            fail Error.InvalidHandle { kind: "Surface", id: 0u64 }
+            fail Error { kind: .InvalidHandle { kind: "Surface", id: 0u64 } }
         }
         Surface { raw: raw_handle }
     }
@@ -1589,7 +1589,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         let dt = get_dev_table(state, dev.raw)?
         let fp = require_fp(dt.create_shader_module, "vkCreateShaderModule")?
         if spirv_words.is_empty() {
-            fail Error.Validation { message: "empty SPIR-V shader module" }
+            fail Error { kind: .Validation { message: "empty SPIR-V shader module" } }
         }
         let code_buf: Vec<u32> = Vec.with_capacity(spirv_words.len())
         for i in 0..spirv_words.len() {

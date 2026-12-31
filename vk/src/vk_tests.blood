@@ -60,10 +60,7 @@ priv fn run_buffer_copy_round_trip(payload: [u8], src_size: u64, dst_size: u64, 
                 Vk.free_command_buffer(dev, pool, move cb)
                 true
             } catch {
-                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-                | Error.InvalidHandle { .. } | Error.Validation { .. }
-                | Error.NotSupported { .. } | Error.Utf8Malformed
-                | Error.BufferOverflow | Error.AllocationNoRoom => false
+                Error { .. } => false
             }) {}
             fail e
         }
@@ -73,7 +70,7 @@ priv fn run_buffer_copy_round_trip(payload: [u8], src_size: u64, dst_size: u64, 
         Vk.queue_submit_one(dev, queue, exec, .Some(fence))?
         let signaled = Vk.wait_for_fence(dev, fence, 5_000_000_000u64)?
         if !signaled {
-            fail Error.Validation { message: "fence timed out" }
+            fail Error { kind: .Validation { message: "fence timed out" } }
         }
         Vk.device_wait_idle(dev)?
         Vk.read_mapped_memory(dev, dst_mem, dst_off, payload.len())?
@@ -84,10 +81,7 @@ priv fn run_buffer_copy_round_trip(payload: [u8], src_size: u64, dst_size: u64, 
                 Vk.free_command_buffer(dev, pool, move cb)
                 true
             } catch {
-                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
-                | Error.InvalidHandle { .. } | Error.Validation { .. }
-                | Error.NotSupported { .. } | Error.Utf8Malformed
-                | Error.BufferOverflow | Error.AllocationNoRoom => false
+                Error { .. } => false
             }) {}
             fail e
         }
@@ -183,7 +177,7 @@ test "sim fault injection cleans up linear handles via errdefer" {
             Vk.free_memory(dev, move pair.1)
             .None
         } catch {
-            Error.Driver(code) => .Some(code)
+            Error { kind: .Driver { code } } => .Some(code)
             other => fail other
         }
         assert got_oom == .Some(.OutOfDeviceMemory)
@@ -198,7 +192,7 @@ test "sim fault injection cleans up linear handles via errdefer" {
             Vk.free_memory(dev, move pair.1)
             .None
         } catch {
-            Error.Driver(code) => .Some(code)
+            Error { kind: .Driver { code } } => .Some(code)
             other => fail other
         }
         assert got_lost == .Some(.DeviceLost)
@@ -242,7 +236,7 @@ test "property: random buffer copies never leak handles under Vk.Sim" (seed: u64
                 let _ = run_buffer_copy_round_trip(payload, src_size, dst_size, src_off, dst_off)?
                 false
             } catch {
-                Error.Driver(_) => true
+                Error { kind: .Driver { .. } } => true
                 other => fail other
             }
             assert failed
