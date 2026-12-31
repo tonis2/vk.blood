@@ -1,0 +1,166 @@
+namespace vk
+
+/// Explicit little-endian byte packing for GPU buffers and push constants.
+/// Blood intentionally provides no raw `as_bytes<T>` / `transmute` cast, so
+/// callers opt types in by implementing `GpuBytes`.
+pub trait GpuBytes {
+    fn gpu_stride() -> u64
+    fn write_gpu_bytes(x: Self, mut out: Vec<u8>)
+}
+
+impl GpuBytes for u8 {
+    fn gpu_stride() -> u64 { 1 }
+    fn write_gpu_bytes(x: u8, mut out: Vec<u8>) { out.push(x) }
+}
+
+impl GpuBytes for i8 {
+    fn gpu_stride() -> u64 { 1 }
+    fn write_gpu_bytes(x: i8, mut out: Vec<u8>) { out.push(x.to_u8()) }
+}
+
+impl GpuBytes for u16 {
+    fn gpu_stride() -> u64 { 2 }
+    fn write_gpu_bytes(x: u16, mut out: Vec<u8>) { out.push_u16_le(x) }
+}
+
+impl GpuBytes for i16 {
+    fn gpu_stride() -> u64 { 2 }
+    fn write_gpu_bytes(x: i16, mut out: Vec<u8>) { out.push_u16_le(x.to_u16()) }
+}
+
+impl GpuBytes for u32 {
+    fn gpu_stride() -> u64 { 4 }
+    fn write_gpu_bytes(x: u32, mut out: Vec<u8>) { out.push_u32_le(x) }
+}
+
+impl GpuBytes for i32 {
+    fn gpu_stride() -> u64 { 4 }
+    fn write_gpu_bytes(x: i32, mut out: Vec<u8>) { out.push_u32_le(x.to_u32()) }
+}
+
+impl GpuBytes for u64 {
+    fn gpu_stride() -> u64 { 8 }
+    fn write_gpu_bytes(x: u64, mut out: Vec<u8>) { out.push_u64_le(x) }
+}
+
+impl GpuBytes for i64 {
+    fn gpu_stride() -> u64 { 8 }
+    fn write_gpu_bytes(x: i64, mut out: Vec<u8>) { out.push_u64_le(x.to_u64()) }
+}
+
+impl GpuBytes for f32 {
+    fn gpu_stride() -> u64 { 4 }
+    fn write_gpu_bytes(x: f32, mut out: Vec<u8>) { out.push_u32_le(x.to_bits()) }
+}
+
+impl GpuBytes for f64 {
+    fn gpu_stride() -> u64 { 8 }
+    fn write_gpu_bytes(x: f64, mut out: Vec<u8>) { out.push_u64_le(x.to_bits()) }
+}
+
+impl<T: GpuBytes> GpuBytes for [T; 2] {
+    fn gpu_stride() -> u64 { GpuBytes.gpu_stride<T>() * 2 }
+    fn write_gpu_bytes(x: [T; 2], mut out: Vec<u8>) {
+        for i in 0..2 {
+            GpuBytes.write_gpu_bytes(x[i], mut out)
+        }
+    }
+}
+
+impl<T: GpuBytes> GpuBytes for [T; 3] {
+    fn gpu_stride() -> u64 { GpuBytes.gpu_stride<T>() * 3 }
+    fn write_gpu_bytes(x: [T; 3], mut out: Vec<u8>) {
+        for i in 0..3 {
+            GpuBytes.write_gpu_bytes(x[i], mut out)
+        }
+    }
+}
+
+impl<T: GpuBytes> GpuBytes for [T; 4] {
+    fn gpu_stride() -> u64 { GpuBytes.gpu_stride<T>() * 4 }
+    fn write_gpu_bytes(x: [T; 4], mut out: Vec<u8>) {
+        for i in 0..4 {
+            GpuBytes.write_gpu_bytes(x[i], mut out)
+        }
+    }
+}
+
+impl<T: GpuBytes> GpuBytes for [T; 8] {
+    fn gpu_stride() -> u64 { GpuBytes.gpu_stride<T>() * 8 }
+    fn write_gpu_bytes(x: [T; 8], mut out: Vec<u8>) {
+        for i in 0..8 {
+            GpuBytes.write_gpu_bytes(x[i], mut out)
+        }
+    }
+}
+
+impl<T: GpuBytes> GpuBytes for [T; 16] {
+    fn gpu_stride() -> u64 { GpuBytes.gpu_stride<T>() * 16 }
+    fn write_gpu_bytes(x: [T; 16], mut out: Vec<u8>) {
+        for i in 0..16 {
+            GpuBytes.write_gpu_bytes(x[i], mut out)
+        }
+    }
+}
+
+impl<A: GpuBytes, B: GpuBytes> GpuBytes for (A, B) {
+    fn gpu_stride() -> u64 {
+        GpuBytes.gpu_stride<A>() + GpuBytes.gpu_stride<B>()
+    }
+    fn write_gpu_bytes(x: (A, B), mut out: Vec<u8>) {
+        GpuBytes.write_gpu_bytes(x.0, mut out)
+        GpuBytes.write_gpu_bytes(x.1, mut out)
+    }
+}
+
+impl<A: GpuBytes, B: GpuBytes, C: GpuBytes> GpuBytes for (A, B, C) {
+    fn gpu_stride() -> u64 {
+        GpuBytes.gpu_stride<A>() + GpuBytes.gpu_stride<B>() + GpuBytes.gpu_stride<C>()
+    }
+    fn write_gpu_bytes(x: (A, B, C), mut out: Vec<u8>) {
+        GpuBytes.write_gpu_bytes(x.0, mut out)
+        GpuBytes.write_gpu_bytes(x.1, mut out)
+        GpuBytes.write_gpu_bytes(x.2, mut out)
+    }
+}
+
+impl<A: GpuBytes, B: GpuBytes, C: GpuBytes, D: GpuBytes> GpuBytes for (A, B, C, D) {
+    fn gpu_stride() -> u64 {
+        GpuBytes.gpu_stride<A>() + GpuBytes.gpu_stride<B>() + GpuBytes.gpu_stride<C>() + GpuBytes.gpu_stride<D>()
+    }
+    fn write_gpu_bytes(x: (A, B, C, D), mut out: Vec<u8>) {
+        GpuBytes.write_gpu_bytes(x.0, mut out)
+        GpuBytes.write_gpu_bytes(x.1, mut out)
+        GpuBytes.write_gpu_bytes(x.2, mut out)
+        GpuBytes.write_gpu_bytes(x.3, mut out)
+    }
+}
+
+/// Packs a single value implementing `GpuBytes` into a tight little-endian byte buffer.
+pub fn to_gpu_bytes<T: GpuBytes>(x: T) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(GpuBytes.gpu_stride<T>())
+    GpuBytes.write_gpu_bytes(x, mut out)
+    out
+}
+
+/// Packs a slice of values implementing `GpuBytes` into a tight little-endian byte buffer.
+pub fn to_gpu_bytes_slice<T: GpuBytes>(xs: [T]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(xs.len() * GpuBytes.gpu_stride<T>())
+    for i in 0..xs.len() {
+        GpuBytes.write_gpu_bytes(xs[i], mut out)
+    }
+    out
+}
+
+/// Encodes `value` via `GpuBytes` and pushes it as Vulkan push constants.
+pub fn cmd_push_constants_of<T: GpuBytes>(
+    dev: Device,
+    mut rec: RecordingCommandBuffer,
+    layout: PipelineLayout,
+    stage_flags: vk.raw.ShaderStageFlags,
+    offset: u32,
+    value: T,
+) needs { Vk } fails { Error } {
+    let bytes = to_gpu_bytes(value)
+    Vk.cmd_push_constants(dev, mut rec, layout, stage_flags, offset, bytes)?
+}

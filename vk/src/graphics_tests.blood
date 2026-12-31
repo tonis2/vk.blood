@@ -54,16 +54,6 @@ priv fn minimal_frag_spirv() -> Vec<u32> {
     ]
 }
 
-priv fn destroy_sc_slot_test(dev: Device, move slot: Vec<Swapchain>) needs { Vk } {
-    if slot.into_empty() is .Err(non_empty) {
-        while !non_empty.is_empty_linear() {
-            let s = non_empty.pop_linear() catch { std.NotFound { .. } => break }
-            Swapchain.destroy(dev, move s)
-        }
-        destroy_sc_slot_test(dev, move non_empty)
-    }
-}
-
 test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" {
     provide { Vk.Sim } {
         let inst = Vk.create_instance(InstanceDesc {})?
@@ -85,18 +75,15 @@ test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" 
         })?
         defer Vk.destroy_render_pass(dev, move rp)
 
-        let sc_slot: Vec<Swapchain> = Vec.new_linear()
-        defer destroy_sc_slot_test(dev, move sc_slot)
         let sc = Swapchain.create(
             inst, sel.pdev, dev, surface, 800u32, 600u32, .Some(rp),
             vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
             vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         )?
-        let img_count = sc.image_count()
-        sc_slot.push_linear(move sc)
-        assert img_count >= 2u32
+        defer Swapchain.destroy(dev, move sc)
+        assert sc.image_count() >= 2u32
 
-        let fs = FrameSync.create(dev, 2u32, img_count)?
+        let fs = FrameSync.create(dev, 2u32, sc.image_count())?
         defer FrameSync.destroy(dev, move fs)
         let vert = Vk.create_shader_module(dev, minimal_vert_spirv())?
         defer Vk.destroy_shader_module(dev, move vert)
@@ -108,62 +95,106 @@ test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" 
         defer Vk.destroy_pipeline_layout(dev, move layout)
         let pipe = Vk.create_graphics_pipeline(dev, rp, layout, vert, frag, GraphicsPipelineDesc {})?
         defer Vk.destroy_pipeline(dev, move pipe)
-        let pool = Vk.create_command_pool(dev, CommandPoolDesc {
-            queue_family_index: sel.graphics_family
-            flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
-        })?
-        defer Vk.destroy_command_pool(dev, move pool)
+        let cmds = CommandRing.create(dev, sel.graphics_family, 2u32)?
+        defer CommandRing.destroy(dev, move cmds)
 
-        let acq = fs.acquire(dev, sc_slot.view_linear()[0].handle())?
+        let slot = fs.frame_index()
+        let acq = fs.acquire(dev, sc.handle())?
         assert !acq.out_of_date
-        let cmd = Vk.allocate_command_buffer(dev, pool)?
-        let rec = Vk.begin_command_buffer(dev, move cmd, true)?
-        let ext = sc_slot.view_linear()[0].extent()
-        try {
-            Vk.cmd_begin_render_pass(dev, mut rec, rp, sc_slot.view_linear()[0].framebuffer(acq.image_index), Rect2DDesc { width: ext.width, height: ext.height }, ClearColor {}, .None)?
+        let ext = sc.extent()
+        let push_data: Vec<u8> = Vec.filled(64u64, 0u8)
+        let exec = cmds.record(dev, slot, true) { rec =>
+            Vk.cmd_begin_render_pass(dev, mut rec, rp, sc.framebuffer(acq.image_index), Rect2DDesc { width: ext.width, height: ext.height }, ClearColor {}, .None)?
             Vk.cmd_bind_graphics_pipeline(dev, mut rec, pipe)?
             Vk.cmd_set_viewport(dev, mut rec, ViewportDesc { width: ext.width.to_f32(), height: ext.height.to_f32() })?
             Vk.cmd_set_scissor(dev, mut rec, Rect2DDesc { width: ext.width, height: ext.height })?
-            let push_data: Vec<u8> = Vec.filled(64u64, 0u8)
             Vk.cmd_push_constants(dev, mut rec, layout, vk.raw.SHADER_STAGE_VERTEX_BIT, 0u32, push_data)?
             Vk.cmd_draw_indexed(dev, mut rec, 36u32, 1u32, 0u32, 0i32, 0u32)?
             Vk.cmd_end_render_pass(dev, mut rec)?
-        } catch {
-            e => {
-                if (try {
-                    let ex = Vk.end_command_buffer(dev, move rec)?
-                    let cb = Vk.reset_command_buffer(dev, move ex)?
-                    Vk.free_command_buffer(dev, pool, move cb)
-                    true
-                } catch {
-                    Error { .. } => false
-                }) {}
-                fail e
-            }
-        }
-        let exec = Vk.end_command_buffer(dev, move rec)?
-        let pr = try {
-            fs.submit_and_present(dev, queue, sc_slot.view_linear()[0].handle(), acq.image_index, exec)?
-        } catch {
-            e => {
-                if (try {
-                    let cb = Vk.reset_command_buffer(dev, move exec)?
-                    Vk.free_command_buffer(dev, pool, move cb)
-                    true
-                } catch {
-                    Error { .. } => false
-                }) {}
-                fail e
-            }
-        }
+        }?
+        let pr = fs.submit_and_present(dev, queue, sc.handle(), acq.image_index, exec)?
         assert !pr.out_of_date
-        let cmd2 = Vk.reset_command_buffer(dev, move exec)?
-        Vk.free_command_buffer(dev, pool, move cmd2)
 
-        let old_sc = sc_slot.pop_linear() catch { std.NotFound { .. } => fail Error { kind: .InvalidHandle { kind: "Swapchain", id: 0u64 } } }
-        let sc2 = Swapchain.recreate(move old_sc, inst, sel.pdev, dev, surface, 1024u32, 768u32, rp)?
-        assert sc2.image_count() >= 2u32
-        sc_slot.push_linear(move sc2)
+        sc.recreate(inst, sel.pdev, dev, surface, 1024u32, 768u32, rp)?
+        assert sc.image_count() >= 2u32
+        wait_idle_quiet(dev)
+    }
+    provide { Vk.Sim } {
+        assert_all_sim_gfx_handles_freed()
+    }
+}
+
+test "sim Swapchain build_framebuffers, recreate fault recovery, and CommandRing reuse & abort leak nothing" {
+    provide { Vk.Sim } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let surface = Vk.adopt_surface(inst, 88u64)?
+        defer Vk.destroy_surface(inst, move surface)
+        let selected = select_physical_device_for_surface(inst, surface, [])?
+        let sel = selected.0
+        let dev = Vk.create_device(inst, sel.pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: sel.graphics_family, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+        let rp = Vk.create_render_pass(dev, RenderPassDesc {})?
+        defer Vk.destroy_render_pass(dev, move rp)
+
+        let sc = Swapchain.create(
+            inst, sel.pdev, dev, surface, 640u32, 480u32, .None,
+            vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+            vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        )?
+        defer Swapchain.destroy(dev, move sc)
+        sc.build_framebuffers(dev, rp)?
+        assert sc.extent().width == 800u32 && sc.extent().height == 600u32
+        assert sc.image_count() >= 2u32
+
+        sc.recreate(inst, sel.pdev, dev, surface, 1024u32, 768u32, rp)?
+        assert sc.extent().width == 800u32 && sc.extent().height == 600u32
+        assert VkSimTape.live_swapchains() == 1u64
+        assert VkSimTape.live_framebuffers() == sc.image_count().to_u64()
+
+        VkSimTape.inject_fault(.CreateSwapchain, .OutOfDeviceMemory, 0u32, 1u32)
+        let recreate_failed = try {
+            sc.recreate(inst, sel.pdev, dev, surface, 1024u32, 768u32, rp)?
+            false
+        } catch {
+            Error { kind: .Driver { .. } } => true
+            other => fail other
+        }
+        assert recreate_failed
+
+        let cmds = CommandRing.create(dev, sel.graphics_family, 2u32)?
+        defer CommandRing.destroy(dev, move cmds)
+
+        let _e0 = cmds.record(dev, 0u32, true) { _rec => () }?
+        assert VkSimTape.live_command_buffers() == 1u64
+        let _e1 = cmds.record(dev, 1u32, true) { _rec => () }?
+        assert VkSimTape.live_command_buffers() == 2u64
+        let _e2 = cmds.record(dev, 0u32, true) { _rec => () }?
+        assert VkSimTape.live_command_buffers() == 2u64
+
+        let oob_failed = try {
+            let _e = cmds.record(dev, 2u32, true) { _rec => () }?
+            false
+        } catch {
+            Error { kind: .Validation { .. } } => true
+            other => fail other
+        }
+        assert oob_failed
+        assert VkSimTape.live_command_buffers() == 2u64
+
+        let abort_failed = try {
+            let _e = cmds.record(dev, 0u32, true) { _rec =>
+                fail Error { kind: .Validation { message: "boom" } }
+            }?
+            false
+        } catch {
+            Error { kind: .Validation { .. } } => true
+            other => fail other
+        }
+        assert abort_failed
+        assert VkSimTape.live_command_buffers() == 1u64
     }
     provide { Vk.Sim } {
         assert_all_sim_gfx_handles_freed()

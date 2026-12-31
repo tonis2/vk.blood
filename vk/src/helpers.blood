@@ -164,6 +164,24 @@ priv fn pick_composite_alpha(supported: vk.raw.CompositeAlphaFlagsKHR) -> vk.raw
     }
 }
 
+/// Waits for `dev` to become idle, ignoring driver errors. Intended for `defer` teardown.
+pub fn wait_idle_quiet(dev: Device) needs { Vk } {
+    match try Vk.device_wait_idle(dev) {
+        .Ok(_) => ()
+        .Err(_) => ()
+    }
+}
+
+priv linear struct SwapchainParts {
+    handle: SwapchainHandle
+    format: SurfaceFormat
+    extent: Extent2D
+    image_usage: vk.raw.ImageUsageFlags
+    images: Vec<SwapchainImage>
+    views: Vec<ImageView>
+    framebuffers: Vec<Framebuffer>
+}
+
 priv fn create_swapchain_parts(
     inst: Instance,
     pdev: PhysicalDevice,
@@ -176,7 +194,7 @@ priv fn create_swapchain_parts(
     preferred_mode: vk.raw.PresentModeKHR,
     image_usage: vk.raw.ImageUsageFlags,
     old_handle: Option<view SwapchainHandle>,
-) -> (SwapchainHandle, SurfaceFormat, Extent2D, vk.raw.ImageUsageFlags, Vec<SwapchainImage>, Vec<ImageView>, Vec<Framebuffer>) needs { Vk } fails { Error } {
+) -> SwapchainParts needs { Vk } fails { Error } {
     let caps = Vk.surface_capabilities(inst, pdev, surface)?
     let formats = Vk.surface_formats(inst, pdev, surface)?
     let modes = Vk.surface_present_modes(inst, pdev, surface)?
@@ -241,7 +259,15 @@ priv fn create_swapchain_parts(
         }
     }
 
-    (handle, chosen_format, extent, granted_usage, images, views, fbs)
+    SwapchainParts {
+        handle
+        format: chosen_format
+        extent
+        image_usage: granted_usage
+        images
+        views
+        framebuffers: fbs
+    }
 }
 
 /// High-level owning swapchain managing images, image views, and optional framebuffers.
@@ -267,42 +293,39 @@ pub fn Swapchain.create(
     preferred_mode: vk.raw.PresentModeKHR,
     image_usage: vk.raw.ImageUsageFlags,
 ) -> Swapchain needs { Vk } fails { Error } {
-    let parts = create_swapchain_parts(
+    let SwapchainParts { handle, format, extent, image_usage: granted_usage, images, views, framebuffers } = create_swapchain_parts(
         inst, pdev, dev, surface, width, height, rp,
         preferred_format, preferred_mode, image_usage, .None,
     )?
     Swapchain {
-        handle: parts.0
-        format: parts.1
-        extent: parts.2
-        image_usage: parts.3
-        images: parts.4
-        views: parts.5
-        framebuffers: parts.6
+        handle
+        format
+        extent
+        image_usage: granted_usage
+        images
+        views
+        framebuffers
     }
 }
 
-pub fn Swapchain.build_framebuffers(move sc: Swapchain, dev: Device, rp: RenderPass) -> Swapchain needs { Vk } fails { Error } {
-    let Swapchain { handle, format, extent, image_usage, images, views, framebuffers } = move sc
-    errdefer Vk.destroy_swapchain(dev, move handle)
-    errdefer destroy_views(dev, move views)
-    destroy_framebuffers(dev, move framebuffers)
+pub fn Swapchain.build_framebuffers(mut sc: Swapchain, dev: Device, rp: RenderPass) needs { Vk } fails { Error } {
     let fbs: Vec<Framebuffer> = Vec.new_linear()
     errdefer destroy_framebuffers(dev, move fbs)
-    let vv = views.view_linear()
+    let vv = sc.views.view_linear()
     for i in 0..vv.len() {
         let fb = Vk.create_framebuffer(dev, rp, vv[i], .None, FramebufferDesc {
-            width: extent.width
-            height: extent.height
-            layers: 1u32
+            width: sc.extent.width
+            height: sc.extent.height
+            layers: 1
         })?
         fbs.push_linear(move fb)
     }
-    Swapchain { handle, format, extent, image_usage, images, views, framebuffers: fbs }
+    let old_fbs = std.mem.replace(mut sc.framebuffers, move fbs)
+    destroy_framebuffers(dev, move old_fbs)
 }
 
 pub fn Swapchain.recreate(
-    move sc: Swapchain,
+    mut sc: Swapchain,
     inst: Instance,
     pdev: PhysicalDevice,
     dev: Device,
@@ -310,27 +333,35 @@ pub fn Swapchain.recreate(
     width: u32,
     height: u32,
     rp: RenderPass,
-) -> Swapchain needs { Vk } fails { Error } {
-    let Swapchain { handle, format, extent: _, image_usage, images: _, views, framebuffers } = move sc
-    errdefer Vk.destroy_swapchain(dev, move handle)
-    destroy_framebuffers(dev, move framebuffers)
-    destroy_views(dev, move views)
+) needs { Vk } fails { Error } {
     Vk.device_wait_idle(dev)?
+    let old_fbs = std.mem.replace(mut sc.framebuffers, Vec.new_linear())
+    destroy_framebuffers(dev, move old_fbs)
+    let old_views = std.mem.replace(mut sc.views, Vec.new_linear())
+    destroy_views(dev, move old_views)
 
-    let parts = create_swapchain_parts(
+    let SwapchainParts {
+        handle: new_handle
+        format: new_format
+        extent: new_extent
+        image_usage: new_usage
+        images: new_images
+        views: new_views
+        framebuffers: new_fbs
+    } = create_swapchain_parts(
         inst, pdev, dev, surface, width, height, .Some(rp),
-        format.format, vk.raw.PRESENT_MODE_FIFO_KHR, image_usage, .Some(handle),
+        sc.format.format, vk.raw.PRESENT_MODE_FIFO_KHR, sc.image_usage, .Some(sc.handle),
     )?
-    Vk.destroy_swapchain(dev, move handle)
-    Swapchain {
-        handle: parts.0
-        format: parts.1
-        extent: parts.2
-        image_usage: parts.3
-        images: parts.4
-        views: parts.5
-        framebuffers: parts.6
-    }
+    let old_handle = std.mem.replace(mut sc.handle, move new_handle)
+    Vk.destroy_swapchain(dev, move old_handle)
+    sc.format = new_format
+    sc.extent = new_extent
+    sc.image_usage = new_usage
+    sc.images = new_images
+    let empty_views = std.mem.replace(mut sc.views, move new_views)
+    destroy_views(dev, move empty_views)
+    let empty_fbs = std.mem.replace(mut sc.framebuffers, move new_fbs)
+    destroy_framebuffers(dev, move empty_fbs)
 }
 
 pub fn Swapchain.image_count(sc: Swapchain) -> u32 { sc.images.len().to_u32() }
@@ -430,4 +461,131 @@ pub fn FrameSync.destroy(dev: Device, move fs: FrameSync) needs { Vk } {
     destroy_semaphores(dev, move image_available)
     destroy_semaphores(dev, move render_finished)
     destroy_fences(dev, move fences)
+}
+
+priv fn destroy_exec_vec(dev: Device, pool: CommandPool, move execs: Vec<ExecutableCommandBuffer>) needs { Vk } {
+    if execs.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let exec = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            if (try Vk.reset_command_buffer(dev, move exec)) is .Ok(cb) {
+                Vk.free_command_buffer(dev, pool, move cb)
+            }
+        }
+        destroy_exec_vec(dev, pool, move non_empty)
+    }
+}
+
+/// Owns a resettable `CommandPool` and one reusable command-buffer slot per frame in flight.
+pub linear struct CommandRing {
+    priv pool: CommandPool
+    priv execs: Vec<ExecutableCommandBuffer>
+    priv slot_to_exec: Vec<Option<u64>>
+}
+
+pub fn CommandRing.create(dev: Device, queue_family: u32, frame_count: u32) -> CommandRing needs { Vk } fails { Error } {
+    let fc = if frame_count == 0 { 2 } else { frame_count }
+    let pool = Vk.create_command_pool(dev, CommandPoolDesc {
+        queue_family_index: queue_family
+        flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    })?
+    let execs: Vec<ExecutableCommandBuffer> = Vec.new_linear()
+    let slot_to_exec: Vec<Option<u64>> = Vec.filled(fc.to_u64(), .None)
+    CommandRing { pool, execs, slot_to_exec }
+}
+
+/// Resets and begins the command buffer for `slot`, allocating one on first use.
+pub fn CommandRing.begin_slot(
+    mut ring: CommandRing,
+    dev: Device,
+    slot: u32,
+    one_time: bool,
+) -> RecordingCommandBuffer needs { Vk } fails { Error } {
+    let idx = slot.to_u64()
+    if idx >= ring.slot_to_exec.len() {
+        fail Error { kind: .Validation { message: "command ring slot out of range" } }
+    }
+    let cmd = if ring.slot_to_exec[idx] is .Some(pos) {
+        let last = ring.execs.len_linear() - 1
+        let prev = ring.execs.swap_remove(pos) catch {
+            std.NotFound { .. } => fail Error { kind: .Validation { message: "command ring slot missing buffer" } }
+        }
+        ring.slot_to_exec[idx] = .None
+        if pos != last {
+            for j in 0..ring.slot_to_exec.len() {
+                if ring.slot_to_exec[j] is .Some(cur) && cur == last {
+                    ring.slot_to_exec[j] = .Some(pos)
+                    break
+                }
+            }
+        }
+        Vk.reset_command_buffer(dev, move prev)?
+    } else {
+        Vk.allocate_command_buffer(dev, ring.pool)?
+    }
+    Vk.begin_command_buffer(dev, move cmd, one_time)?
+}
+
+/// Best-effort teardown of an aborted `RecordingCommandBuffer` back into `ring`'s pool.
+pub fn CommandRing.abort_slot(ring: CommandRing, dev: Device, move rec: RecordingCommandBuffer) needs { Vk } {
+    if (try {
+        let ex = Vk.end_command_buffer(dev, move rec)?
+        let cb = Vk.reset_command_buffer(dev, move ex)?
+        Vk.free_command_buffer(dev, ring.pool, move cb)
+        true
+    } catch {
+        Error { .. } => false
+    }) {}
+}
+
+/// Ends recording and stores the executable command buffer in `slot`, returning a borrowed view.
+pub fn CommandRing.end_slot(
+    mut ring: CommandRing,
+    dev: Device,
+    slot: u32,
+    move rec: RecordingCommandBuffer,
+) -> view ExecutableCommandBuffer from { ring } needs { Vk } fails { Error } {
+    let idx = slot.to_u64()
+    if idx >= ring.slot_to_exec.len() {
+        ring.abort_slot(dev, move rec)
+        fail Error { kind: .Validation { message: "command ring slot out of range" } }
+    }
+    let exec = Vk.end_command_buffer(dev, move rec)?
+    let pos: u64 = if ring.slot_to_exec[idx] is .Some(existing) {
+        let old = std.mem.replace(mut ring.execs[existing], move exec)
+        if (try Vk.reset_command_buffer(dev, move old)) is .Ok(cb) {
+            Vk.free_command_buffer(dev, ring.pool, move cb)
+        }
+        existing
+    } else {
+        let p = ring.execs.len_linear()
+        ring.execs.push_linear(move exec)
+        ring.slot_to_exec[idx] = .Some(p)
+        p
+    }
+    let ev = ring.execs.view_linear()
+    ev[pos]
+}
+
+/// Records commands into `slot`, automatically aborting the command buffer if `f` fails.
+@inline
+pub fn CommandRing.record(
+    mut ring: CommandRing,
+    dev: Device,
+    slot: u32,
+    one_time: bool,
+    f: (mut RecordingCommandBuffer) -> () fails E,
+) -> view ExecutableCommandBuffer from { ring } needs { Vk } fails { Error, E } {
+    let rec = {
+        let r = ring.begin_slot(dev, slot, one_time)?
+        errdefer ring.abort_slot(dev, move r)
+        f(mut r)?
+        r
+    }
+    ring.end_slot(dev, slot, move rec)?
+}
+
+pub fn CommandRing.destroy(dev: Device, move ring: CommandRing) needs { Vk } {
+    let CommandRing { pool, execs, slot_to_exec: _ } = move ring
+    destroy_exec_vec(dev, pool, move execs)
+    Vk.destroy_command_pool(dev, move pool)
 }

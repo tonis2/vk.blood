@@ -760,6 +760,59 @@ pub fn MemoryAllocator.upload_from_stage(
     alloc.stage_upload_at(dev, buf.buffer, data, dst_offset, .None)?
 }
 
+/// Allocates a buffer sized for `data`, serializes `data` via `GpuBytes`, and uploads it.
+pub fn MemoryAllocator.new_buffer_from<T: GpuBytes>(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    usage: vk.raw.BufferUsageFlags,
+    properties: vk.raw.MemoryPropertyFlags,
+    data: [T],
+) -> BufferAlloc needs { Vk } fails { Error } {
+    if data.is_empty() {
+        fail Error { kind: .Validation { message: "new_buffer_from requires non-empty data" } }
+    }
+    let bytes = to_gpu_bytes_slice(data)
+    if bytes.is_empty() {
+        fail Error { kind: .Validation { message: "new_buffer_from requires non-empty data" } }
+    }
+    alloc.new_buffer(dev, usage, properties, bytes.len(), .Some(bytes))?
+}
+
+/// Serializes `data` via `GpuBytes` and writes it into a host-visible `BufferAlloc`.
+pub fn MemoryAllocator.upload_buffer_from<T: GpuBytes>(
+    alloc: MemoryAllocator,
+    dev: Device,
+    buf: BufferAlloc,
+    offset: u64,
+    data: [T],
+) needs { Vk } fails { Error } {
+    let bytes = to_gpu_bytes_slice(data)
+    alloc.upload_buffer(dev, buf, offset, bytes)?
+}
+
+/// Serializes `data` via `GpuBytes`, appends it to a host-visible `BufferAlloc`, and advances `used_size`.
+pub fn MemoryAllocator.push_buffer_from<T: GpuBytes>(
+    alloc: MemoryAllocator,
+    dev: Device,
+    mut buf: BufferAlloc,
+    data: [T],
+) needs { Vk } fails { Error } {
+    let bytes = to_gpu_bytes_slice(data)
+    alloc.push_buffer(dev, mut buf, bytes)?
+}
+
+/// Serializes `data` via `GpuBytes` and copies it into `buf` at `dst_offset` using a staging buffer.
+pub fn MemoryAllocator.upload_from_stage_of<T: GpuBytes>(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    buf: BufferAlloc,
+    data: [T],
+    dst_offset: u64,
+) needs { Vk } fails { Error } {
+    let bytes = to_gpu_bytes_slice(data)
+    alloc.upload_from_stage(dev, buf, bytes, dst_offset)?
+}
+
 /// Destroys a `BufferAlloc` immediately and returns its block to its page.
 pub fn MemoryAllocator.free_buffer(mut alloc: MemoryAllocator, dev: Device, move buf: BufferAlloc) needs { Vk } {
     let BufferAlloc {

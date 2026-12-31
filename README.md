@@ -11,6 +11,7 @@ official Khronos Vulkan XML registry, covering **Vulkan 1.0 through 1.4** plus
 - **WSI, graphics pipelines & presentation helpers**: surface adoption and capability queries, swapchains, render passes, framebuffers, shader modules, graphics pipelines, dynamic viewport/scissor/push constants, draw/submit/present commands, plus `vk.select_physical_device_for_surface`, `vk.Swapchain`, and `vk.FrameSync`.
 - **Typed errors & struct defaults**: Vulkan error codes map to typed `fails { vk.Error }`; generated `@repr(C)` structs auto-populate `s_type` and zero-initialize optional fields.
 - **GPU memory allocator**: page-based `MemoryAllocator` and `BufferManager` with first-fit coalescing free lists, staging uploads, persistent mapping, image allocations, buffer device address (BDA) support, and deferred `free_later` / `sync` / `trim`.
+- **Typed GPU byte packing (`vk.GpuBytes`)**: explicit little-endian serialization for scalars, fixed arrays, tuples, and custom vertex/push-constant structs, backing `alloc.new_buffer_from`, `upload_buffer_from`, `push_buffer_from`, `upload_from_stage_of`, and `vk.cmd_push_constants_of`.
 
 ## Contents
 
@@ -151,10 +152,12 @@ buffer typestate transitions, see [vk-demo/src/main.blood](vk-demo/src/main.bloo
 - **Shaders & graphics pipelines**: `create_shader_module`, `destroy_shader_module`, `create_pipeline_layout`, `destroy_pipeline_layout`, `create_graphics_pipeline`, `destroy_pipeline`.
 - **Recording & presentation**: `cmd_begin_render_pass`, `cmd_end_render_pass`, `cmd_bind_graphics_pipeline`, `cmd_set_viewport`, `cmd_set_scissor`, `cmd_push_constants`, `cmd_bind_vertex_buffer`, `cmd_bind_index_buffer`, `cmd_draw`, `cmd_draw_indexed`, `queue_submit_sync`, `queue_present`.
 
-`vk/src/helpers.blood` layers two owning helpers on top:
+`vk/src/helpers.blood` layers owning helpers on top:
 
-- **`vk.Swapchain`** — manages a `SwapchainHandle`, `SurfaceFormat`, `Extent2D`, swapchain images, `ImageView`s, and optional `Framebuffer`s, with `create`, `build_framebuffers`, `recreate`, and `destroy`.
+- **`vk.Swapchain`** — manages a `SwapchainHandle`, `SurfaceFormat`, `Extent2D`, swapchain images, `ImageView`s, and optional `Framebuffer`s, with `create`, in-place `build_framebuffers` and `recreate`, and `destroy`.
 - **`vk.FrameSync`** — manages per-frame fences/acquire semaphores and per-image present semaphores, with `frame_index`, `create`, `acquire`, `submit_and_present`, and `destroy` (deferring fence reset until `submit_and_present` so out-of-date swapchains never deadlock).
+- **`vk.CommandRing`** — owns a resettable `CommandPool` and per-frame reusable command-buffer slots, with `create`, `begin_slot`, `abort_slot`, `end_slot`, scoped `record`, and `destroy`.
+- **`vk.wait_idle_quiet`** — best-effort `device_wait_idle` helper intended for `defer` teardown.
 
 ---
 
@@ -254,8 +257,10 @@ vk/
     service.blood        service vk.Vk, service vk.VkSimTape, and selection/buffer helpers
     live.blood           vk.Vk.Live runtime loader layer
     sim.blood            vk.Vk.Sim pure in-memory simulator and fault-injection layer
-    helpers.blood        select_physical_device_for_surface, Swapchain, FrameSync
-    allocator.blood      MemoryAllocator, MemoryPage, BufferAlloc, ImageAlloc
+    helpers.blood        select_physical_device_for_surface, Swapchain, FrameSync, CommandRing, wait_idle_quiet
+    allocator.blood      MemoryAllocator, MemoryPage, BufferAlloc, ImageAlloc, and typed `*_from`/`*_of` helpers
+    bytes.blood          GpuBytes trait, to_gpu_bytes / to_gpu_bytes_slice, and cmd_push_constants_of
+    bytes_tests.blood    GpuBytes and typed allocator/push-constant tests
     buffer_manager.blood BufferManager, LocalBuffer, Region
     vk_tests.blood       Simulator, fault-injection, property, and live GPU tests
     graphics_tests.blood Swapchain, FrameSync, fault-injection, and live pipeline tests
@@ -276,7 +281,7 @@ vk-cube/
   package.blood          Cube example manifest (vk_cube, depends on vk, math, win)
   shaders/               GLSL sources, compile.sh, and compiled SPIR-V binaries
   src/
-    camera.blood         OrbitCamera using math.Mat4 and push-constant packing
+    camera.blood         OrbitCamera using math.Mat4 and PushConstants (GpuBytes)
     shaders.blood        Embedded SPIR-V byte arrays
     main.blood           Interactive rotating 3D Vulkan cube (--frames N supported)
 ```

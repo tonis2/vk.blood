@@ -1,0 +1,261 @@
+namespace vk
+
+@derive(Copy)
+priv struct TestVertex {
+    pos: [f32; 3]
+    color: [f32; 4]
+}
+
+impl GpuBytes for TestVertex {
+    fn gpu_stride() -> u64 {
+        GpuBytes.gpu_stride<[f32; 3]>() + GpuBytes.gpu_stride<[f32; 4]>()
+    }
+    fn write_gpu_bytes(v: TestVertex, mut out: Vec<u8>) {
+        GpuBytes.write_gpu_bytes(v.pos, mut out)
+        GpuBytes.write_gpu_bytes(v.color, mut out)
+    }
+}
+
+priv fn assert_all_bytes_sim_handles_freed() needs { VkSimTape } {
+    assert VkSimTape.live_instances() == 0
+    assert VkSimTape.live_devices() == 0
+    assert VkSimTape.live_buffers() == 0
+    assert VkSimTape.live_memories() == 0
+    assert VkSimTape.mapped_memories() == 0
+    assert VkSimTape.live_fences() == 0
+    assert VkSimTape.live_command_pools() == 0
+    assert VkSimTape.live_command_buffers() == 0
+    assert VkSimTape.live_render_passes() == 0
+    assert VkSimTape.live_framebuffers() == 0
+    assert VkSimTape.live_swapchains() == 0
+    assert VkSimTape.live_image_views() == 0
+    assert VkSimTape.live_surfaces() == 0
+    assert VkSimTape.live_shader_modules() == 0
+    assert VkSimTape.live_pipeline_layouts() == 0
+    assert VkSimTape.live_pipelines() == 0
+}
+
+priv fn bytes_test_vert_spirv() -> Vec<u32> {
+    [
+        0x07230203, 0x00010000, 0x00080001, 0x00000006, 0x00000000,
+        0x00020011, 0x00000001,
+        0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000,
+        0x0003000e, 0x00000000, 0x00000001,
+        0x0005000f, 0x00000000, 0x00000004, 0x6e69616d, 0x00000000,
+        0x00020013, 0x00000002,
+        0x00030021, 0x00000003, 0x00000002,
+        0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+        0x000200f8, 0x00000005,
+        0x000100fd,
+        0x00010038,
+    ]
+}
+
+priv fn bytes_test_frag_spirv() -> Vec<u32> {
+    [
+        0x07230203, 0x00010000, 0x00080001, 0x00000006, 0x00000000,
+        0x00020011, 0x00000001,
+        0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000,
+        0x0003000e, 0x00000000, 0x00000001,
+        0x0005000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000,
+        0x00030010, 0x00000004, 0x00000007,
+        0x00020013, 0x00000002,
+        0x00030021, 0x00000003, 0x00000002,
+        0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+        0x000200f8, 0x00000005,
+        0x000100fd,
+        0x00010038,
+    ]
+}
+
+test "GpuBytes encodes scalars, arrays, tuples, and custom structs in little-endian" {
+    assert GpuBytes.gpu_stride<u8>() == 1
+    assert GpuBytes.gpu_stride<i8>() == 1
+    assert GpuBytes.gpu_stride<u16>() == 2
+    assert GpuBytes.gpu_stride<i16>() == 2
+    assert GpuBytes.gpu_stride<u32>() == 4
+    assert GpuBytes.gpu_stride<i32>() == 4
+    assert GpuBytes.gpu_stride<u64>() == 8
+    assert GpuBytes.gpu_stride<i64>() == 8
+    assert GpuBytes.gpu_stride<f32>() == 4
+    assert GpuBytes.gpu_stride<f64>() == 8
+    assert GpuBytes.gpu_stride<[f32; 3]>() == 12
+    assert GpuBytes.gpu_stride<[f32; 4]>() == 16
+    assert GpuBytes.gpu_stride<[f32; 16]>() == 64
+    assert GpuBytes.gpu_stride<(u16, f32)>() == 6
+    assert GpuBytes.gpu_stride<TestVertex>() == 28
+
+    assert to_gpu_bytes<u8>(0xAB) == [0xAB]
+    assert to_gpu_bytes<i8>(-2) == [0xFE]
+    assert to_gpu_bytes<u16>(0x1234) == [0x34, 0x12]
+    assert to_gpu_bytes<i16>(-2) == [0xFE, 0xFF]
+    assert to_gpu_bytes<u32>(0x12345678) == [0x78, 0x56, 0x34, 0x12]
+    assert to_gpu_bytes<i32>(-1) == [0xFF, 0xFF, 0xFF, 0xFF]
+    assert to_gpu_bytes<u64>(0x0102030405060708) == [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
+    assert to_gpu_bytes<i64>(-1) == [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+    // 1.0f32 == 0x3f800000
+    assert to_gpu_bytes<f32>(1.0) == [0x00, 0x00, 0x80, 0x3F]
+    // 1.0f64 == 0x3ff0000000000000
+    assert to_gpu_bytes<f64>(1.0) == [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F]
+
+    let arr3: [f32; 3] = [1.0, -1.0, 0.0]
+    assert to_gpu_bytes(arr3) == [
+        0x00, 0x00, 0x80, 0x3F,
+        0x00, 0x00, 0x80, 0xBF,
+        0x00, 0x00, 0x00, 0x00,
+    ]
+    let arr4: [f32; 4] = [0.0, 1.0, -1.0, 2.0]
+    assert to_gpu_bytes(arr4) == [
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x80, 0x3F,
+        0x00, 0x00, 0x80, 0xBF,
+        0x00, 0x00, 0x00, 0x40,
+    ]
+    let arr16: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let arr16_bytes = to_gpu_bytes(arr16)
+    assert arr16_bytes.len() == 64
+    assert arr16_bytes[0..4] == [0x00, 0x00, 0x80, 0x3F]
+    assert arr16_bytes[60..64] == [0x00, 0x00, 0x80, 0x3F]
+
+    let pair: (u16, f32) = (0x0102, 1.0)
+    assert to_gpu_bytes(pair) == [0x02, 0x01, 0x00, 0x00, 0x80, 0x3F]
+
+    let verts: Vec<TestVertex> = [
+        TestVertex { pos: [1.0, 0.0, -1.0], color: [0.0, 1.0, 2.0, 1.0] },
+        TestVertex { pos: [2.0, -1.0, 0.0], color: [1.0, 0.0, 0.0, 1.0] },
+    ]
+    let single = to_gpu_bytes(verts[0])
+    assert single.len() == 28
+    assert single[0..4] == [0x00, 0x00, 0x80, 0x3F]
+    assert single[12..16] == [0x00, 0x00, 0x00, 0x00]
+    assert single[24..28] == [0x00, 0x00, 0x80, 0x3F]
+
+    let packed = to_gpu_bytes_slice(verts)
+    assert packed.len() == 56
+    assert packed[0..28] == single
+    assert packed[28..32] == [0x00, 0x00, 0x00, 0x40]
+}
+
+test "sim typed allocator helpers, cmd_push_constants_of, and empty slice rejection" {
+    provide { Vk.Sim } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let surface = Vk.adopt_surface(inst, 42)?
+        defer Vk.destroy_surface(inst, move surface)
+        let picked = select_physical_device_for_surface(inst, surface, [])?
+        let sel = picked.0
+        let mp = Vk.memory_properties(inst, sel.pdev)?
+        let dev = Vk.create_device(inst, sel.pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: sel.graphics_family, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+        let queue = Vk.get_device_queue(dev, sel.graphics_family, 0)?
+
+        let alloc = MemoryAllocator.open(dev, MemoryAllocatorConfig {
+            mem_props: mp
+            transfer_queue: queue
+            transfer_queue_family: sel.graphics_family
+            default_page_size: 65_536
+            frames_in_flight: 2
+        })?
+        defer MemoryAllocator.destroy(dev, move alloc)
+
+        let host_props = vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+        let empty: Vec<u16> = []
+        let empty_rejected = try {
+            let b = alloc.new_buffer_from(dev, vk.raw.BUFFER_USAGE_INDEX_BUFFER_BIT, host_props, empty)?
+            alloc.free_buffer(dev, move b)
+            false
+        } catch {
+            Error { kind: .Validation { .. } } => true
+            other => fail other
+        }
+        assert empty_rejected
+
+        let idx: Vec<u16> = [0, 1, 2, 0, 2, 3]
+        let expected_idx = to_gpu_bytes_slice(idx)
+        let ib = alloc.new_buffer_from(dev, vk.raw.BUFFER_USAGE_INDEX_BUFFER_BIT, host_props, idx)?
+        defer alloc.free_buffer(dev, move ib)
+        let read_idx = alloc.read_buffer(dev, ib, 0, expected_idx.len())?
+        assert read_idx == expected_idx
+
+        let more_idx: Vec<u16> = [4, 5, 6]
+        let expected_more = to_gpu_bytes_slice(more_idx)
+        alloc.upload_buffer_from(dev, ib, 0, more_idx)?
+        let read_over = alloc.read_buffer(dev, ib, 0, expected_more.len())?
+        assert read_over == expected_more
+
+        let vb_host = alloc.new_buffer(dev, vk.raw.BUFFER_USAGE_VERTEX_BUFFER_BIT, host_props, 128, .None)?
+        defer alloc.free_buffer(dev, move vb_host)
+        let verts: Vec<TestVertex> = [
+            TestVertex { pos: [1.0, 2.0, 3.0], color: [0.5, 0.25, 1.0, 1.0] },
+        ]
+        let expected_verts = to_gpu_bytes_slice(verts)
+        alloc.push_buffer_from(dev, mut vb_host, verts)?
+        assert vb_host.used_size == expected_verts.len()
+        let read_verts = alloc.read_buffer(dev, vb_host, 0, expected_verts.len())?
+        assert read_verts == expected_verts
+
+        let dev_usage = vk.raw.BUFFER_USAGE_VERTEX_BUFFER_BIT.with(vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT)
+        let vb_dev = alloc.new_buffer_from(dev, dev_usage, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, verts)?
+        defer alloc.free_buffer(dev, move vb_dev)
+        alloc.upload_from_stage_of(dev, vb_dev, verts, 0)?
+
+        // Exercise cmd_push_constants_of through a recorded command buffer.
+        let rp = Vk.create_render_pass(dev, RenderPassDesc {})?
+        defer Vk.destroy_render_pass(dev, move rp)
+        let sc = Swapchain.create(
+            inst, sel.pdev, dev, surface, 64, 64, .Some(rp),
+            vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+            vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        )?
+        defer Swapchain.destroy(dev, move sc)
+        let vert = Vk.create_shader_module(dev, bytes_test_vert_spirv())?
+        defer Vk.destroy_shader_module(dev, move vert)
+        let frag = Vk.create_shader_module(dev, bytes_test_frag_spirv())?
+        defer Vk.destroy_shader_module(dev, move frag)
+        let layout = Vk.create_pipeline_layout(dev, PipelineLayoutDesc {
+            push_constants: [PushConstantRangeDesc { size: 16 }]
+        })?
+        defer Vk.destroy_pipeline_layout(dev, move layout)
+        let pipe = Vk.create_graphics_pipeline(dev, rp, layout, vert, frag, GraphicsPipelineDesc {})?
+        defer Vk.destroy_pipeline(dev, move pipe)
+        let pool = Vk.create_command_pool(dev, CommandPoolDesc {
+            queue_family_index: sel.graphics_family
+            flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+        })?
+        defer Vk.destroy_command_pool(dev, move pool)
+        let cmd = Vk.allocate_command_buffer(dev, pool)?
+        let rec = Vk.begin_command_buffer(dev, move cmd, true)?
+        let push_val: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+        try {
+            Vk.cmd_begin_render_pass(dev, mut rec, rp, sc.framebuffer(0), Rect2DDesc { width: 64, height: 64 }, ClearColor {}, .None)?
+            Vk.cmd_bind_graphics_pipeline(dev, mut rec, pipe)?
+            cmd_push_constants_of(dev, mut rec, layout, vk.raw.SHADER_STAGE_VERTEX_BIT, 0, push_val)?
+            Vk.cmd_end_render_pass(dev, mut rec)?
+        } catch {
+            e => {
+                if (try {
+                    let ex = Vk.end_command_buffer(dev, move rec)?
+                    let cb = Vk.reset_command_buffer(dev, move ex)?
+                    Vk.free_command_buffer(dev, pool, move cb)
+                    true
+                } catch {
+                    Error { .. } => false
+                }) {}
+                fail e
+            }
+        }
+        let exec = Vk.end_command_buffer(dev, move rec)?
+        let cb = Vk.reset_command_buffer(dev, move exec)?
+        Vk.free_command_buffer(dev, pool, move cb)
+    }
+    provide { Vk.Sim } {
+        assert_all_bytes_sim_handles_freed()
+    }
+}
