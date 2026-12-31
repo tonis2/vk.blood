@@ -1,0 +1,157 @@
+namespace vk_gen
+
+priv const SAMPLE_VK_XML: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<registry>
+  <types>
+    <type api="vulkan,vulkanbase" category="define">#define <name>VK_HEADER_VERSION</name> 341</type>
+    <type api="vulkansc" category="define">#define <name>VK_HEADER_VERSION</name> 20</type>
+    <type category="handle"><type>VK_DEFINE_HANDLE</type>(<name>VkInstance</name>)</type>
+    <type category="handle"><type>VK_DEFINE_HANDLE</type>(<name>VkDevice</name>)</type>
+    <type category="handle"><type>VK_DEFINE_NON_DISPATCHABLE_HANDLE</type>(<name>VkBuffer</name>)</type>
+    <type category="basetype">typedef <type>uint32_t</type> <name>VkBool32</name>;</type>
+    <type category="basetype">typedef <type>uint32_t</type> <name>VkFlags</name>;</type>
+    <type category="basetype">typedef <type>uint64_t</type> <name>VkDeviceSize</name>;</type>
+    <type requires="VkBufferUsageFlagBits" category="bitmask">typedef <type>VkFlags</type> <name>VkBufferUsageFlags</name>;</type>
+    <type category="bitmask">typedef <type>VkFlags</type> <name>VkMemoryMapFlags</name>;</type>
+    <type category="struct" name="VkBufferCreateInfo">
+      <member values="VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO"><type>VkStructureType</type> <name>sType</name></member>
+      <member optional="true">const <type>void</type>* <name>pNext</name></member>
+      <member><type>VkDeviceSize</type> <name>size</name></member>
+      <member><type>VkBufferUsageFlags</type> <name>usage</name></member>
+      <member optional="true"><type>char</type>* const* <name>ppNames</name></member>
+      <member api="vulkansc"><type>uint32_t</type> <name>scOnly</name></member>
+      <member><type>uint32_t</type> <name>maskLow</name>:24</member>
+      <member><type>uint32_t</type> <name>maskHigh</name>:8</member>
+    </type>
+    <type category="struct" name="VkBufferCreateInfoAlias" alias="VkBufferCreateInfo"/>
+    <type category="union" name="VkClearColorValue">
+      <member><type>float</type> <name>float32</name>[4]</member>
+      <member><type>uint32_t</type> <name>uint32</name>[4]</member>
+    </type>
+  </types>
+  <enums name="API Constants" type="constants">
+    <enum type="uint32_t" value="256" name="VK_MAX_PHYSICAL_DEVICE_NAME_SIZE"/>
+    <enum type="uint64_t" value="(~0ULL)" name="VK_WHOLE_SIZE"/>
+  </enums>
+  <enums name="VkResult" type="enum">
+    <enum value="0" name="VK_SUCCESS"/>
+    <enum value="-1" name="VK_ERROR_OUT_OF_HOST_MEMORY"/>
+    <enum value="-2" name="VK_ERROR_OUT_OF_DEVICE_MEMORY"/>
+  </enums>
+  <enums name="VkStructureType" type="enum">
+    <enum value="12" name="VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO"/>
+  </enums>
+  <enums name="VkBufferUsageFlagBits" type="bitmask">
+    <enum bitpos="0" name="VK_BUFFER_USAGE_TRANSFER_SRC_BIT"/>
+    <enum bitpos="7" name="VK_BUFFER_USAGE_VERTEX_BUFFER_BIT"/>
+  </enums>
+  <commands>
+    <command>
+      <proto><type>VkResult</type> <name>vkEnumerateInstanceVersion</name></proto>
+      <param><type>uint32_t</type>* <name>pApiVersion</name></param>
+    </command>
+    <command>
+      <proto><type>VkResult</type> <name>vkCreateBuffer</name></proto>
+      <param><type>VkDevice</type> <name>device</name></param>
+      <param>const <type>VkBufferCreateInfo</type>* <name>pCreateInfo</name></param>
+      <param optional="true">const <type>void</type>* <name>pAllocator</name></param>
+      <param><type>VkBuffer</type>* <name>pBuffer</name></param>
+    </command>
+    <command>
+      <proto><type>void</type> <name>vkCmdSetBlendConstants</name></proto>
+      <param><type>VkDevice</type> <name>device</name></param>
+      <param>const <type>float</type> <name>blendConstants</name>[4]</param>
+    </command>
+  </commands>
+  <feature api="vulkan,vulkansc,vulkanbase" name="VK_VERSION_1_0" number="1.0">
+    <require>
+      <type name="VkBufferCreateInfo"/>
+      <type name="VkClearColorValue"/>
+      <command name="vkEnumerateInstanceVersion"/>
+      <command name="vkCreateBuffer"/>
+      <command name="vkCmdSetBlendConstants"/>
+    </require>
+  </feature>
+  <extensions>
+    <extension name="VK_KHR_surface" number="1" supported="vulkan,vulkansc">
+      <require>
+        <enum offset="0" extends="VkResult" dir="-" name="VK_ERROR_SURFACE_LOST_KHR"/>
+        <enum offset="25" extends="VkStructureType" name="VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR"/>
+      </require>
+    </extension>
+  </extensions>
+</registry>"#
+
+test "snake case and keyword sanitization" {
+    assert to_snake_case("sType") == "s_type"
+    assert to_snake_case("pNext") == "p_next"
+    assert to_snake_case("pipelineCacheUUID") == "pipeline_cache_uuid"
+    assert to_snake_case("type") == "vk_type"
+    assert to_snake_case("module") == "vk_module"
+    assert upper_snake_to_camel("OUT_OF_HOST_MEMORY") == "OutOfHostMemory"
+}
+
+test "parse_vk_xml handles vulkansc, bitfields, aliases, and ext offsets" {
+    let parsed = parse_vk_xml(SAMPLE_VK_XML, GenOptions {})?
+    let reg = parsed.0
+    assert reg.header_version == "341"
+    assert reg.handles.len() == 3
+    assert reg.structs.len() == 3
+    let bci = reg.structs[0]
+    assert bci.name == "VkBufferCreateInfo"
+    // scOnly skipped, maskLow:24 + maskHigh:8 packed into single bitfield_0.
+    assert bci.members.len() == 6
+    assert bci.members[4].ptr_depth == 2
+    assert bci.members[5].name == "bitfield_0"
+    // Alias resolved with same member count.
+    assert reg.structs[1].members.len() == 6
+
+    let found_surface_err = false
+    for e in reg.enums {
+        if e.name == "VkResult" {
+            for item in e.items {
+                if item.name == "VK_ERROR_SURFACE_LOST_KHR" {
+                    assert item.value == "-1000000000"
+                    found_surface_err = true
+                }
+            }
+        }
+    }
+    assert found_surface_err
+}
+
+test "emit_blood is deterministic and writes clean defaults and union layout" {
+    let p1 = parse_vk_xml(SAMPLE_VK_XML, GenOptions {})?
+    let s1 = p1.1
+    let g1 = emit_blood(p1.0, GenOptions {}, move s1).0
+    let p2 = parse_vk_xml(SAMPLE_VK_XML, GenOptions {})?
+    let s2 = p2.1
+    let g2 = emit_blood(p2.0, GenOptions {}, move s2).0
+    assert g1.enums_blood == g2.enums_blood
+    assert g1.types_blood == g2.types_blood
+    assert g1.commands_blood == g2.commands_blood
+
+    assert g1.enums_blood.contains("pub const HEADER_VERSION: u32 = 341u32")
+    assert g1.enums_blood.contains("pub const WHOLE_SIZE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64")
+    assert g1.enums_blood.contains("OutOfHostMemory")
+    assert g1.enums_blood.contains("SurfaceLostKhr")
+    assert g1.enums_blood.contains("pub struct MemoryMapFlags")
+    assert g1.types_blood.contains("pub s_type: StructureType = STRUCTURE_TYPE_BUFFER_CREATE_INFO")
+    assert g1.types_blood.contains("pub raw: [u8; 16] = [0u8; 16]")
+    assert g1.commands_blood.contains("@indirect fn vk_create_buffer(")
+    assert g1.commands_blood.contains("blend_constants: u64")
+}
+
+test "run_generate writes files under MemFs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.write_text("/vk.xml", SAMPLE_VK_XML)?
+        let rc = run_generate(CliConfig { xml_path: "/vk.xml", out_dir: "/out" })?
+        assert rc == 0
+        let enums = std.sys.Fs.read_text("/out/enums.blood")?
+        let types = std.sys.Fs.read_text("/out/types.blood")?
+        let cmds = std.sys.Fs.read_text("/out/commands.blood")?
+        assert enums.contains("VK_HEADER_VERSION 341")
+        assert types.contains("pub struct BufferCreateInfo")
+        assert cmds.contains("pub struct DeviceTable")
+    }
+}

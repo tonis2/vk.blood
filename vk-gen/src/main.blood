@@ -1,0 +1,111 @@
+namespace vk_gen
+
+priv const DEFAULT_VK_XML: str = "assets/vk.xml"
+priv const DEFAULT_OUT_DIR: str = "vk/src/gen"
+
+priv struct CliConfig {
+    xml_path: str = DEFAULT_VK_XML
+    out_dir: str = DEFAULT_OUT_DIR
+    all_extensions: bool = false
+    strict: bool = false
+}
+
+priv fn default_xml_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("VULKAN_SDK") {
+        .Some(sdk) => {
+            if sdk.is_empty() {
+                DEFAULT_VK_XML
+            } else {
+                std.path.join(
+                    std.path.join(std.path.join(sdk, "share"), "vulkan"),
+                    std.path.join("registry", "vk.xml"),
+                )
+            }
+        }
+        .None => DEFAULT_VK_XML
+    }
+}
+
+priv fn parse_args(args: Vec<str>, default_xml: str) -> CliConfig {
+    let cfg = CliConfig { xml_path: default_xml.clone() }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--all-extensions" {
+            cfg.all_extensions = true
+            i += 1
+        } else if a == "--strict" {
+            cfg.strict = true
+            i += 1
+        } else if a == "--out" && i + 1 < args.len() {
+            cfg.out_dir = args[i + 1].clone()
+            i += 2
+        } else if !a.starts_with("-") {
+            cfg.xml_path = a
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    cfg
+}
+
+pub fn run_generate(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, ParseError } {
+    let xml_bytes = std.sys.Fs.read(cfg.xml_path)?
+    let opts = GenOptions {
+        max_minor: 4
+        all_extensions: cfg.all_extensions
+        strict: cfg.strict
+    }
+    let parsed = parse_vk_xml(xml_bytes, opts)?
+    let stats = parsed.1
+    let generated = emit_blood(parsed.0, opts, move stats)
+    let files = generated.0
+    let stats = generated.1
+
+    std.sys.Fs.make_dir_all(cfg.out_dir)?
+    let enums_path = std.path.join(cfg.out_dir, "enums.blood")
+    let types_path = std.path.join(cfg.out_dir, "types.blood")
+    let cmds_path = std.path.join(cfg.out_dir, "commands.blood")
+
+    std.sys.write_text(enums_path, files.enums_blood)?
+    std.sys.write_text(types_path, files.types_blood)?
+    std.sys.write_text(cmds_path, files.commands_blood)?
+
+    std.sys.Stdio.write_out(
+        "vk-gen: Vulkan 1.${opts.max_minor} (header ${stats.header_version})\n"
+    )?
+    std.sys.Stdio.write_out(
+        "  constants=${stats.constants} handles=${stats.handles} enums=${stats.enums} bitmasks=${stats.bitmasks}\n"
+    )?
+    std.sys.Stdio.write_out(
+        "  structs=${stats.structs} unions=${stats.unions} commands=${stats.commands} (global=${stats.global_cmds}, instance=${stats.instance_cmds}, device=${stats.device_cmds})\n"
+    )?
+    std.sys.Stdio.write_out(
+        "  extensions=${stats.extensions_enabled} warnings=${stats.warnings.len()}\n"
+    )?
+    for w in stats.warnings {
+        std.sys.Stdio.eprintln("warning: $w")
+    }
+    if cfg.strict && stats.warnings.len() > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cfg = parse_args(std.os.args(), default_xml_path())
+    try {
+        run_generate(cfg)?
+    } catch {
+        ParseError.Xml(detail) => {
+            std.sys.Stdio.eprintln("vk-gen xml error: $detail")
+            1
+        }
+        ParseError.InvalidSpec(detail) => {
+            std.sys.Stdio.eprintln("vk-gen spec error: $detail")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("vk-gen io error: $kind ($path)")
+            1
+        }
+    }
+}

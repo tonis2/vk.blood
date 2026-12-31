@@ -1,0 +1,229 @@
+namespace vk_demo
+
+priv fn run_demo() needs { vk.Vk, std.sys.Stdio } fails { vk.Error, std.sys.IoError, std.Malformed } {
+    let ver = vk.Vk.instance_version()?
+    let exts = vk.Vk.enumerate_instance_extensions()?
+    std.sys.Stdio.write_out("Vulkan API version: ${vk.format_api_version(ver)}\n")?
+    std.sys.Stdio.write_out("Instance extensions: ${exts.len()}\n")?
+
+    let inst = vk.Vk.create_instance(vk.InstanceDesc {
+        app: vk.ApplicationDesc { name: "Blood Vulkan Demo" }
+    })?
+    defer vk.Vk.destroy_instance(move inst)
+
+    let pdevs = vk.Vk.enumerate_physical_devices(inst)?
+    std.sys.Stdio.write_out("Physical devices (${pdevs.len()}):\n")?
+    for i in 0..pdevs.len() {
+        let pdev = pdevs[i]
+        let info = vk.Vk.physical_device_info(inst, pdev)?
+        let qfs = vk.Vk.queue_family_properties(inst, pdev)?
+        let mp = vk.Vk.memory_properties(inst, pdev)?
+        std.sys.Stdio.write_out(
+            "  [$i] ${info.name} (${info.kind}, API ${vk.format_api_version(info.api_version)}, queues=${qfs.len()}, heaps=${mp.heaps.len()})\n"
+        )?
+    }
+
+    let selected = vk.select_physical_device(inst)?
+    let pdev = selected.0
+    let pinfo = selected.1
+    std.sys.Stdio.write_out("Selected GPU: ${pinfo.name}\n")?
+
+    let qfs = vk.Vk.queue_family_properties(inst, pdev)?
+    let q_family = vk.find_queue_family(qfs, vk.raw.QUEUE_TRANSFER_BIT)?
+    let mp = vk.Vk.memory_properties(inst, pdev)?
+
+    let dev = vk.Vk.create_device(inst, pdev, vk.DeviceDesc {
+        queues: [vk.QueueRequest { family_index: q_family, priorities: [1.0] }]
+    })?
+    defer vk.Vk.destroy_device(move dev)
+
+    let queue = vk.Vk.get_device_queue(dev, q_family, 0u32)?
+    let host_flags = vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+
+    let src_pair = vk.create_buffer_with_memory(
+        dev,
+        mp,
+        vk.BufferDesc { size: 256u64, usage: vk.raw.BUFFER_USAGE_TRANSFER_SRC_BIT },
+        host_flags,
+    )?
+    let src_buf = src_pair.0
+    let src_mem = src_pair.1
+    defer vk.Vk.destroy_buffer(dev, move src_buf)
+    defer vk.Vk.free_memory(dev, move src_mem)
+
+    let dst_pair = vk.create_buffer_with_memory(
+        dev,
+        mp,
+        vk.BufferDesc { size: 256u64, usage: vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT },
+        host_flags,
+    )?
+    let dst_buf = dst_pair.0
+    let dst_mem = dst_pair.1
+    defer vk.Vk.destroy_buffer(dev, move dst_buf)
+    defer vk.Vk.free_memory(dev, move dst_mem)
+
+    let message = "Hello from Blood Vulkan!"
+    let payload = std.bytes.of_str(message)
+    vk.Vk.write_mapped_memory(dev, src_mem, 0u64, payload)?
+
+    let pool = vk.Vk.create_command_pool(dev, vk.CommandPoolDesc {
+        queue_family_index: q_family
+        flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    })?
+    defer vk.Vk.destroy_command_pool(dev, move pool)
+
+    let fence = vk.Vk.create_fence(dev, vk.FenceDesc {})?
+    defer vk.Vk.destroy_fence(dev, move fence)
+
+    let cmd = vk.Vk.allocate_command_buffer(dev, pool)?
+    let rec = vk.Vk.begin_command_buffer(dev, move cmd, true)?
+    vk.Vk.cmd_copy_buffer(dev, mut rec, src_buf, dst_buf, 0u64, 0u64, payload.len()) catch {
+        e => {
+            if (try {
+                let ex = vk.Vk.end_command_buffer(dev, move rec)?
+                let cb = vk.Vk.reset_command_buffer(dev, move ex)?
+                vk.Vk.free_command_buffer(dev, pool, move cb)
+                true
+            } catch {
+                vk.Error.LoaderNotFound | vk.Error.SymbolNotFound { .. } | vk.Error.Driver { .. }
+                | vk.Error.InvalidHandle { .. } | vk.Error.Validation { .. }
+                | vk.Error.NotSupported { .. } | vk.Error.Utf8Malformed
+                | vk.Error.BufferOverflow | vk.Error.AllocationNoRoom => false
+            }) {}
+            fail e
+        }
+    }
+    let exec = vk.Vk.end_command_buffer(dev, move rec)?
+    let out_bytes = try {
+        vk.Vk.queue_submit_one(dev, queue, exec, .Some(fence))?
+        let ok = vk.Vk.wait_for_fence(dev, fence, 5_000_000_000u64)?
+        assert ok
+        vk.Vk.device_wait_idle(dev)?
+        vk.Vk.read_mapped_memory(dev, dst_mem, 0u64, payload.len())?
+    } catch {
+        e => {
+            if (try {
+                let cb = vk.Vk.reset_command_buffer(dev, move exec)?
+                vk.Vk.free_command_buffer(dev, pool, move cb)
+                true
+            } catch {
+                vk.Error.LoaderNotFound | vk.Error.SymbolNotFound { .. } | vk.Error.Driver { .. }
+                | vk.Error.InvalidHandle { .. } | vk.Error.Validation { .. }
+                | vk.Error.NotSupported { .. } | vk.Error.Utf8Malformed
+                | vk.Error.BufferOverflow | vk.Error.AllocationNoRoom => false
+            }) {}
+            fail e
+        }
+    }
+    let cmd_again = vk.Vk.reset_command_buffer(dev, move exec)?
+    vk.Vk.free_command_buffer(dev, pool, move cmd_again)
+
+    let out_text = std.text.from_utf8_slice(out_bytes)?
+    std.sys.Stdio.write_out("GPU copy verified: \"$out_text\"\n")?
+
+    // Phase 3: page-based MemoryAllocator + BufferManager device-local staged upload.
+    let alloc = vk.MemoryAllocator.open(dev, vk.MemoryAllocatorConfig {
+        mem_props: mp
+        transfer_queue: queue
+        transfer_queue_family: q_family
+        default_page_size: 1_048_576u64
+        frames_in_flight: 2u32
+    })?
+    defer vk.MemoryAllocator.destroy(dev, move alloc)
+    run_allocator_demo(mut alloc, dev, host_flags)?
+}
+
+priv fn run_allocator_demo(mut alloc: vk.MemoryAllocator, dev: vk.Device, host_flags: vk.raw.MemoryPropertyFlags) needs { vk.Vk, std.sys.Stdio } fails { vk.Error, std.sys.IoError, std.Malformed } {
+    let dev_usage = vk.raw.BUFFER_USAGE_STORAGE_BUFFER_BIT
+        .with(vk.raw.BUFFER_USAGE_TRANSFER_SRC_BIT)
+        .with(vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT)
+    let gpu_pool = alloc.new_buffer(dev, dev_usage, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 4096u64, .None)?
+    let rb = try {
+        alloc.new_buffer(dev, vk.raw.BUFFER_USAGE_STORAGE_BUFFER_BIT.with(vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT), host_flags, 4096u64, .None)?
+    } catch {
+        e => {
+            alloc.free_buffer_later(move gpu_pool)
+            fail e
+        }
+    }
+
+    let bm = vk.BufferManager.new()
+    let p0 = bm.add_gpu(move gpu_pool)
+    let staged_msg = std.bytes.of_str("Device-local paged upload OK!")
+    let rb_bytes = try {
+        let _r0 = bm.alloc(mut alloc, dev, p0, 64u64, 1u64, .Some(staged_msg))?
+        let r1 = bm.alloc(mut alloc, dev, p0, 64u64, 256u64, .None)?
+        let tag = std.bytes.of_str("REGION@256")
+        bm.push_bytes(mut alloc, dev, mut r1, tag)?
+        bm.copy_pool_to_alloc(alloc, dev, p0, rb, 4096u64)?
+        alloc.read_buffer(dev, rb, 0u64, 4096u64)?
+    } catch {
+        e => {
+            vk.BufferManager.free_later(mut alloc, move bm)
+            alloc.free_buffer_later(move rb)
+            fail e
+        }
+    }
+    let st = alloc.stats()
+    vk.BufferManager.free_later(mut alloc, move bm)
+    alloc.free_buffer_later(move rb)
+    let rb_msg = std.text.from_utf8_slice(rb_bytes[0..staged_msg.len()])?
+    let rb_tag = std.text.from_utf8_slice(rb_bytes[256u64..266u64])?
+    std.sys.Stdio.write_out(
+        "Allocator verified: \"$rb_msg\" | \"$rb_tag\" (pages=${st.pages}, allocated=${st.allocated}, used=${st.used})\n"
+    )?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { std.Unsafe, vk.VkShim, vk.raw.VkIndirect, vk.Vk.Live(vk.default_loader_paths()) } {
+            run_demo()?
+            0
+        }
+    } catch {
+        vk.Error.LoaderNotFound => {
+            std.sys.Stdio.eprintln("vk_demo: Vulkan loader not found")
+            1
+        }
+        vk.Error.SymbolNotFound(name) => {
+            std.sys.Stdio.eprintln("vk_demo: missing Vulkan symbol $name")
+            1
+        }
+        vk.Error.Driver(code) => {
+            std.sys.Stdio.eprintln("vk_demo: Vulkan driver error $code")
+            1
+        }
+        vk.Error.InvalidHandle { kind, id } => {
+            std.sys.Stdio.eprintln("vk_demo: invalid $kind handle $id")
+            1
+        }
+        vk.Error.Validation(message) => {
+            std.sys.Stdio.eprintln("vk_demo: validation error: $message")
+            1
+        }
+        vk.Error.NotSupported(feature) => {
+            std.sys.Stdio.eprintln("vk_demo: not supported: $feature")
+            1
+        }
+        vk.Error.Utf8Malformed => {
+            std.sys.Stdio.eprintln("vk_demo: malformed UTF-8")
+            1
+        }
+        vk.Error.BufferOverflow => {
+            std.sys.Stdio.eprintln("vk_demo: buffer overflow")
+            1
+        }
+        vk.Error.AllocationNoRoom => {
+            std.sys.Stdio.eprintln("vk_demo: allocation has no room")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("vk_demo: I/O error $kind ($path)")
+            1
+        }
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("vk_demo: malformed UTF-8 at $at")
+            1
+        }
+    }
+}

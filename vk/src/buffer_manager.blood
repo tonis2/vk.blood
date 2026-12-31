@@ -1,0 +1,307 @@
+namespace vk
+
+/// Growable CPU-only buffer that plugs into `BufferManager` alongside GPU pools.
+pub struct LocalBuffer {
+    pub data: Vec<u8> = []
+    pub used_size: u64 = 0u64
+}
+
+pub fn LocalBuffer.new() -> LocalBuffer {
+    LocalBuffer {}
+}
+
+pub fn LocalBuffer.with_capacity(cap: u64) -> LocalBuffer {
+    LocalBuffer { data: Vec.with_capacity(cap), used_size: 0u64 }
+}
+
+priv fn ensure_local_len(mut lb: LocalBuffer, needed: u64) {
+    if needed > lb.data.len() {
+        let extra = needed - lb.data.len()
+        lb.data.reserve(extra)
+        for _i in 0..extra {
+            lb.data.push(0u8)
+        }
+    }
+}
+
+pub fn LocalBuffer.upload(mut lb: LocalBuffer, offset: u64, bytes: [u8]) {
+    let end = offset + bytes.len()
+    ensure_local_len(mut lb, end)
+    for i in 0..bytes.len() {
+        lb.data[offset + i] = bytes[i]
+    }
+}
+
+pub fn LocalBuffer.push(mut lb: LocalBuffer, bytes: [u8]) {
+    let off = lb.used_size
+    lb.upload(off, bytes)
+    lb.used_size = off + bytes.len()
+}
+
+pub fn LocalBuffer.read(lb: LocalBuffer, offset: u64, len: u64) -> Vec<u8> fails { Error } {
+    if offset > lb.data.len() || len > lb.data.len() - offset {
+        fail Error.BufferOverflow
+    }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len {
+        out.push(lb.data[offset + i])
+    }
+    out
+}
+
+pub fn LocalBuffer.clear(mut lb: LocalBuffer) {
+    lb.data.clear()
+    lb.used_size = 0u64
+}
+
+pub fn LocalBuffer.len(lb: LocalBuffer) -> u64 { lb.data.len() }
+
+/// Pointer-free sub-allocation handle inside a `BufferManager` pool.
+@derive(Copy, Eq, Show)
+pub struct Region {
+    pub pool: u32
+    pub offset: u64
+    pub size: u64
+    pub used_size: u64 = 0u64
+}
+
+pub fn Region.reset(mut r: Region) {
+    r.used_size = 0u64
+}
+
+@derive(Copy)
+priv struct PoolRef {
+    is_gpu: bool
+    slot: u64
+}
+
+/// Linear sub-allocator over a small list of large GPU or CPU backing buffers.
+/// Unlike C3's pointer-based `Region`, regions store only pool index and byte offsets,
+/// so moving `BufferManager` never invalidates allocated `Region` values.
+pub linear struct BufferManager {
+    refs: Vec<PoolRef>
+    gpu_pools: Vec<BufferAlloc>
+    local_pools: Vec<LocalBuffer>
+}
+
+pub fn BufferManager.new() -> BufferManager {
+    BufferManager {
+        refs: []
+        gpu_pools: std.Vec.new_linear()
+        local_pools: []
+    }
+}
+
+pub fn BufferManager.add_gpu(mut bm: BufferManager, move alloc: BufferAlloc) -> u32 {
+    let idx = bm.refs.len().to_u32()
+    let slot = bm.gpu_pools.len_linear()
+    bm.gpu_pools.push_linear(move alloc)
+    bm.refs.push(PoolRef { is_gpu: true, slot })
+    idx
+}
+
+pub fn BufferManager.add_local(mut bm: BufferManager, move buf: LocalBuffer) -> u32 {
+    let idx = bm.refs.len().to_u32()
+    let slot = bm.local_pools.len()
+    bm.local_pools.push(move buf)
+    bm.refs.push(PoolRef { is_gpu: false, slot })
+    idx
+}
+
+pub fn BufferManager.pool_count(bm: BufferManager) -> u64 {
+    bm.refs.len()
+}
+
+/// Reserves `size` bytes in `pool_idx`, rounded up to `alignment`, optionally uploading `initial_data`.
+pub fn BufferManager.alloc(
+    mut bm: BufferManager,
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    pool_idx: u32,
+    size: u64,
+    alignment: u64,
+    initial_data: Option<[u8]>,
+) -> Region needs { Vk } fails { Error } {
+    if alignment == 0u64 {
+        fail Error.Validation { message: "Region alignment must be at least 1" }
+    }
+    let idx = pool_idx.to_u64()
+    if idx >= bm.refs.len() {
+        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+    }
+    if initial_data is .Some(init_check) {
+        if init_check.len() > size {
+            fail Error.BufferOverflow
+        }
+    }
+
+    let pref = bm.refs[idx]
+    if pref.is_gpu {
+        let offset = align_up(bm.gpu_pools[pref.slot].used_size, alignment)
+        if offset > bm.gpu_pools[pref.slot].size || size > bm.gpu_pools[pref.slot].size - offset {
+            fail Error.BufferOverflow
+        }
+        if initial_data is .Some(bytes) {
+            match bm.gpu_pools[pref.slot].gpu_type {
+                .DeviceOnly => alloc.stage_upload_at(dev, bm.gpu_pools[pref.slot].buffer, bytes, offset, .None)?
+                .HostVisible | .CpuOnly => alloc.upload_buffer(dev, bm.gpu_pools[pref.slot], offset, bytes)?
+            }
+        }
+        bm.gpu_pools[pref.slot].used_size = offset + size
+        Region { pool: pool_idx, offset, size, used_size: 0u64 }
+    } else {
+        let offset = align_up(bm.local_pools[pref.slot].used_size, alignment)
+        if initial_data is .Some(bytes) {
+            bm.local_pools[pref.slot].upload(offset, bytes)
+        } else {
+            ensure_local_len(mut bm.local_pools[pref.slot], offset + size)
+        }
+        bm.local_pools[pref.slot].used_size = offset + size
+        Region { pool: pool_idx, offset, size, used_size: 0u64 }
+    }
+}
+
+/// Appends bytes to `reg` and advances `reg.used_size`.
+pub fn BufferManager.push_bytes(
+    mut bm: BufferManager,
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    mut reg: Region,
+    data: [u8],
+) needs { Vk } fails { Error } {
+    if reg.used_size > reg.size || data.len() > reg.size - reg.used_size {
+        fail Error.BufferOverflow
+    }
+    bm.write_bytes(mut alloc, dev, reg, reg.used_size, data)?
+    reg.used_size += data.len()
+}
+
+/// Overwrites bytes at `offset` inside `reg` without changing `reg.used_size`.
+pub fn BufferManager.write_bytes(
+    mut bm: BufferManager,
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    reg: Region,
+    offset: u64,
+    data: [u8],
+) needs { Vk } fails { Error } {
+    if offset > reg.size || data.len() > reg.size - offset {
+        fail Error.BufferOverflow
+    }
+    let idx = reg.pool.to_u64()
+    if idx >= bm.refs.len() {
+        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+    }
+    let abs_off = reg.offset + offset
+    let pref = bm.refs[idx]
+    if pref.is_gpu {
+        match bm.gpu_pools[pref.slot].gpu_type {
+            .DeviceOnly => alloc.stage_upload_at(dev, bm.gpu_pools[pref.slot].buffer, data, abs_off, .None)?
+            .HostVisible | .CpuOnly => alloc.upload_buffer(dev, bm.gpu_pools[pref.slot], abs_off, data)?
+        }
+    } else {
+        bm.local_pools[pref.slot].upload(abs_off, data)
+    }
+}
+
+/// Reads bytes from a host-visible GPU region or CPU-local region.
+pub fn BufferManager.read_bytes(
+    bm: BufferManager,
+    alloc: MemoryAllocator,
+    dev: Device,
+    reg: Region,
+    offset: u64,
+    len: u64,
+) -> Vec<u8> needs { Vk } fails { Error } {
+    if offset > reg.size || len > reg.size - offset {
+        fail Error.BufferOverflow
+    }
+    let idx = reg.pool.to_u64()
+    if idx >= bm.refs.len() {
+        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+    }
+    let abs_off = reg.offset + offset
+    let pref = bm.refs[idx]
+    if pref.is_gpu {
+        alloc.read_buffer(dev, bm.gpu_pools.view_linear()[pref.slot], abs_off, len)?
+    } else {
+        bm.local_pools[pref.slot].read(abs_off, len)?
+    }
+}
+
+/// Returns the GPU device address of `reg` (`buffer_address + reg.offset`).
+pub fn BufferManager.region_address(bm: BufferManager, reg: Region) -> u64 fails { Error } {
+    let idx = reg.pool.to_u64()
+    if idx >= bm.refs.len() {
+        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+    }
+    let pref = bm.refs[idx]
+    if pref.is_gpu {
+        bm.gpu_pools.view_linear()[pref.slot].address + reg.offset
+    } else {
+        0u64
+    }
+}
+
+/// Copies `size` bytes from GPU pool `pool_idx` into `dst` using a single-time transfer command.
+pub fn BufferManager.copy_pool_to_alloc(
+    bm: BufferManager,
+    alloc: MemoryAllocator,
+    dev: Device,
+    pool_idx: u32,
+    dst: BufferAlloc,
+    size: u64,
+) needs { Vk } fails { Error } {
+    let idx = pool_idx.to_u64()
+    if idx >= bm.refs.len() {
+        fail Error.InvalidHandle { kind: "BufferPool", id: idx }
+    }
+    let pref = bm.refs[idx]
+    if pref.is_gpu {
+        alloc.single_time_copy(dev, alloc.transfer_queue, bm.gpu_pools.view_linear()[pref.slot].buffer, dst.buffer, 0u64, 0u64, size)?
+    } else {
+        fail Error.Validation { message: "cannot GPU-copy from a CPU LocalBuffer pool" }
+    }
+}
+
+priv fn drain_empty_gpu_pools(move pools: Vec<BufferAlloc>, mut alloc: MemoryAllocator, dev: Device) needs { Vk } {
+    if pools.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let b = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            alloc.free_buffer(dev, move b)
+        }
+        drain_empty_gpu_pools(move non_empty, mut alloc, dev)
+    }
+}
+
+/// Frees every backing pool immediately (GPU must be idle).
+pub fn BufferManager.free_now(mut alloc: MemoryAllocator, dev: Device, move bm: BufferManager) needs { Vk } {
+    while bm.gpu_pools.len_linear() > 0u64 {
+        let b = bm.gpu_pools.pop_linear() catch { std.NotFound { .. } => break }
+        alloc.free_buffer(dev, move b)
+    }
+    let BufferManager { refs: _, gpu_pools, local_pools: _ } = move bm
+    drain_empty_gpu_pools(move gpu_pools, mut alloc, dev)
+}
+
+/// Queues every GPU pool via `free_buffer_later` and drops CPU `LocalBuffer`s immediately.
+pub fn BufferManager.free_later(mut alloc: MemoryAllocator, move bm: BufferManager) {
+    while bm.gpu_pools.len_linear() > 0u64 {
+        let b = bm.gpu_pools.pop_linear() catch { std.NotFound { .. } => break }
+        alloc.free_buffer_later(move b)
+    }
+    let BufferManager { refs: _, gpu_pools, local_pools: _ } = move bm
+    if gpu_pools.into_empty() is .Err(non_empty) {
+        drain_empty_gpu_pools_later(move non_empty, mut alloc)
+    }
+}
+
+priv fn drain_empty_gpu_pools_later(move pools: Vec<BufferAlloc>, mut alloc: MemoryAllocator) {
+    if pools.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let b = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            alloc.free_buffer_later(move b)
+        }
+        drain_empty_gpu_pools_later(move non_empty, mut alloc)
+    }
+}

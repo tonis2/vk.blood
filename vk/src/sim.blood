@@ -1,0 +1,874 @@
+namespace vk
+
+@derive(Copy)
+struct SimFaultRule {
+    op: SimFaultOp
+    err: vk.raw.VkError
+    skip: u32
+    remaining: u32
+}
+
+struct SimMockDevice {
+    handle: u64
+    info: PhysicalDeviceInfo
+    queues: Vec<QueueFamilyInfo>
+    mem: MemoryProperties
+}
+
+@derive(Copy)
+struct SimBufferBinding {
+    size: u64
+    bound_mem: u64 = 0u64
+    bound_offset: u64 = 0u64
+}
+
+@derive(Copy)
+struct SimImageBinding {
+    width: u32
+    height: u32
+    depth: u32
+    size: u64
+    bound_mem: u64 = 0u64
+    bound_offset: u64 = 0u64
+}
+
+@derive(Copy)
+struct SimCopyCmd {
+    src: u64
+    dst: u64
+    src_offset: u64
+    dst_offset: u64
+    size: u64
+}
+
+struct SimCmdState {
+    pool: u64
+    copies: Vec<SimCopyCmd> = []
+}
+
+struct SimState {
+    next_id: u64 = 1u64
+    ops: Vec<SimOp> = []
+    faults: Vec<SimFaultRule> = []
+    mock_devices: Vec<SimMockDevice> = []
+    instances: Map<u64, bool> = Map.new()
+    devices: Map<u64, u64> = Map.new()
+    buffers: Map<u64, SimBufferBinding> = Map.new()
+    images: Map<u64, SimImageBinding> = Map.new()
+    memories: Map<u64, Vec<u8>> = Map.new()
+    mapped: Map<u64, u64> = Map.new()
+    fences: Map<u64, bool> = Map.new()
+    semaphores: Map<u64, bool> = Map.new()
+    pools: Map<u64, u32> = Map.new()
+    cmd_buffers: Map<u64, SimCmdState> = Map.new()
+}
+
+priv fn alloc_id(mut s: SimState) -> u64 {
+    let id = s.next_id
+    s.next_id += 1u64
+    id
+}
+
+priv fn default_mock_device(handle: u64) -> SimMockDevice {
+    let info = PhysicalDeviceInfo {
+        name: "Blood Sim GPU"
+        kind: .DiscreteGpu
+        api_version: vk.raw.make_api_version(0, 1, 3, 0)
+        driver_version: 1u32
+        vendor_id: 0xB100u32
+        device_id: 0x0001u32
+    }
+    let all_flags = vk.raw.QUEUE_GRAPHICS_BIT.with(vk.raw.QUEUE_COMPUTE_BIT).with(vk.raw.QUEUE_TRANSFER_BIT)
+    let queues: Vec<QueueFamilyInfo> = [
+        QueueFamilyInfo { index: 0u32, flags: all_flags, queue_count: 4u32, timestamp_valid_bits: 64u32 },
+        QueueFamilyInfo { index: 1u32, flags: vk.raw.QUEUE_TRANSFER_BIT, queue_count: 2u32, timestamp_valid_bits: 64u32 },
+    ]
+    let host_flags = vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+    let mem = MemoryProperties {
+        types: [
+            MemoryTypeInfo { index: 0u32, property_flags: vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, heap_index: 0u32 },
+            MemoryTypeInfo { index: 1u32, property_flags: host_flags, heap_index: 1u32 },
+            MemoryTypeInfo {
+                index: 2u32
+                property_flags: vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT.with(host_flags)
+                heap_index: 0u32
+            },
+        ]
+        heaps: [
+            MemoryHeapInfo { index: 0u32, size: 8u64 * 1024u64 * 1024u64 * 1024u64, flags: vk.raw.MemoryHeapFlags.from_raw(1u32) },
+            MemoryHeapInfo { index: 1u32, size: 16u64 * 1024u64 * 1024u64 * 1024u64, flags: vk.raw.MemoryHeapFlags.empty() },
+        ]
+    }
+    SimMockDevice { handle, info, queues, mem }
+}
+
+priv fn open_sim_state() -> std.sync.Mutex<SimState> {
+    let s = SimState {}
+    let pdev_id = alloc_id(mut s)
+    s.mock_devices.push(default_mock_device(pdev_id))
+    std.sync.Mutex.new(move s)
+}
+
+priv fn maybe_fault(mut s: SimState, op: SimFaultOp) fails { Error } {
+    for i in 0..s.faults.len() {
+        if s.faults[i].op == op && s.faults[i].remaining > 0u32 {
+            if s.faults[i].skip > 0u32 {
+                s.faults[i].skip -= 1u32
+                return
+            }
+            s.faults[i].remaining -= 1u32
+            let err = s.faults[i].err
+            fail Error.Driver { code: err }
+        }
+    }
+}
+
+priv fn find_mock_device_idx(s: SimState, handle: u64) -> Option<u64> {
+    for i in 0..s.mock_devices.len() {
+        if s.mock_devices[i].handle == handle {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn clone_info(info: PhysicalDeviceInfo) -> PhysicalDeviceInfo {
+    PhysicalDeviceInfo {
+        name: info.name.clone()
+        kind: info.kind
+        api_version: info.api_version
+        driver_version: info.driver_version
+        vendor_id: info.vendor_id
+        device_id: info.device_id
+    }
+}
+
+priv fn clone_mem_props(mp: MemoryProperties) -> MemoryProperties {
+    MemoryProperties {
+        types: mp.types.clone()
+        heaps: mp.heaps.clone()
+    }
+}
+
+/// Pure in-memory Vulkan simulator layer for zero-GPU unit and property testing.
+/// Records every operation, tracks live linear handles, executes `cmd_copy_buffer`
+/// on real byte arrays, and supports targeted fault injection.
+pub layer Vk.Sim(): Vk, VkSimTape {
+    let state: std.sync.Mutex<SimState> = open_sim_state()
+
+    fn instance_version() -> u32 fails { Error } {
+        state.with { mut s =>
+            s.ops.push(.InstanceVersion)
+        }
+        vk.raw.make_api_version(0, 1, 3, 0)
+    }
+
+    fn enumerate_instance_extensions() -> Vec<ExtensionInfo> fails { Error } {
+        state.with { mut s =>
+            s.ops.push(.EnumInstanceExtensions)
+        }
+        [
+            ExtensionInfo { name: "VK_KHR_surface", spec_version: 25u32 },
+            ExtensionInfo { name: "VK_EXT_debug_utils", spec_version: 2u32 },
+            ExtensionInfo { name: "VK_KHR_get_physical_device_properties2", spec_version: 2u32 },
+        ]
+    }
+
+    fn enumerate_instance_layers() -> Vec<LayerInfo> fails { Error } {
+        state.with { mut s =>
+            s.ops.push(.EnumInstanceLayers)
+        }
+        [
+            LayerInfo {
+                name: "VK_LAYER_BLOOD_SIM"
+                spec_version: vk.raw.make_api_version(0, 1, 3, 0)
+                implementation_version: 1u32
+                description: "Blood in-memory Vulkan simulator"
+            },
+        ]
+    }
+
+    fn create_instance(desc: InstanceDesc) -> Instance fails { Error } {
+        let id = state.with { mut s =>
+            maybe_fault(mut s, .CreateInstance)?
+            let id = alloc_id(mut s)
+            s.instances.insert(id, true)
+            s.ops.push(.CreateInstance { handle: id, app_name: desc.app.name.clone() })
+            id
+        }
+        Instance { raw: id }
+    }
+
+    fn destroy_instance(move inst: Instance) {
+        let Instance { raw } = move inst
+        state.with { mut s =>
+            let _ = s.instances.remove(raw)
+            s.ops.push(.DestroyInstance { handle: raw })
+        }
+    }
+
+    fn enumerate_physical_devices(inst: Instance) -> Vec<PhysicalDevice> fails { Error } {
+        state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let out: Vec<PhysicalDevice> = Vec.with_capacity(s.mock_devices.len())
+            for md in s.mock_devices {
+                out.push(PhysicalDevice { raw: md.handle })
+            }
+            s.ops.push(.EnumPhysicalDevices { instance: inst.raw, count: out.len() })
+            out
+        }
+    }
+
+    fn physical_device_info(inst: Instance, pdev: PhysicalDevice) -> PhysicalDeviceInfo fails { Error } {
+        state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            s.ops.push(.PhysicalDeviceInfo { pdev: pdev.raw })
+            clone_info(s.mock_devices[idx].info)
+        }
+    }
+
+    fn queue_family_properties(inst: Instance, pdev: PhysicalDevice) -> Vec<QueueFamilyInfo> fails { Error } {
+        state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            s.ops.push(.QueueFamilyProperties { pdev: pdev.raw })
+            s.mock_devices[idx].queues.clone()
+        }
+    }
+
+    fn memory_properties(inst: Instance, pdev: PhysicalDevice) -> MemoryProperties fails { Error } {
+        state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let idx = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            s.ops.push(.MemoryProperties { pdev: pdev.raw })
+            clone_mem_props(s.mock_devices[idx].mem)
+        }
+    }
+
+    fn device_extensions(inst: Instance, pdev: PhysicalDevice) -> Vec<ExtensionInfo> fails { Error } {
+        state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let _ = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            s.ops.push(.DeviceExtensions { pdev: pdev.raw })
+            [
+                ExtensionInfo { name: "VK_KHR_swapchain", spec_version: 70u32 },
+                ExtensionInfo { name: "VK_KHR_dynamic_rendering", spec_version: 1u32 },
+                ExtensionInfo { name: "VK_KHR_synchronization2", spec_version: 1u32 },
+            ]
+        }
+    }
+
+    fn create_device(inst: Instance, pdev: PhysicalDevice, desc: DeviceDesc) -> Device fails { Error } {
+        if desc.queues.is_empty() {
+            fail Error.Validation { message: "DeviceDesc.queues must not be empty" }
+        }
+        let id = state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let _ = find_mock_device_idx(s, pdev.raw) ?? fail Error.InvalidHandle { kind: "PhysicalDevice", id: pdev.raw }
+            maybe_fault(mut s, .CreateDevice)?
+            let id = alloc_id(mut s)
+            s.devices.insert(id, pdev.raw)
+            s.ops.push(.CreateDevice { pdev: pdev.raw, handle: id })
+            id
+        }
+        Device { raw: id }
+    }
+
+    fn destroy_device(move dev: Device) {
+        let Device { raw } = move dev
+        state.with { mut s =>
+            let _ = s.devices.remove(raw)
+            s.ops.push(.DestroyDevice { handle: raw })
+        }
+    }
+
+    fn get_device_queue(dev: Device, family_index: u32, queue_index: u32) -> Queue fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let id = alloc_id(mut s)
+            s.ops.push(.GetDeviceQueue { device: dev.raw, family: family_index, index: queue_index, handle: id })
+            id
+        }
+        Queue { raw: id }
+    }
+
+    fn device_wait_idle(dev: Device) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.DeviceWaitIdle { device: dev.raw })
+        }
+    }
+
+    fn queue_wait_idle(dev: Device, queue: Queue) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.QueueWaitIdle { queue: queue.raw })
+        }
+    }
+
+    fn create_buffer(dev: Device, desc: BufferDesc) -> Buffer fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .CreateBuffer)?
+            let id = alloc_id(mut s)
+            s.buffers.insert(id, SimBufferBinding { size: desc.size })
+            s.ops.push(.CreateBuffer { device: dev.raw, handle: id, size: desc.size })
+            id
+        }
+        Buffer { raw: id }
+    }
+
+    fn destroy_buffer(dev: Device, move buf: Buffer) {
+        let Buffer { raw } = move buf
+        state.with { mut s =>
+            let _ = s.buffers.remove(raw)
+            s.ops.push(.DestroyBuffer { handle: raw })
+        }
+    }
+
+    fn buffer_memory_requirements(dev: Device, buf: Buffer) -> MemoryRequirements fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let b = s.buffers.get_view(buf.raw) ?? fail Error.InvalidHandle { kind: "Buffer", id: buf.raw }
+            let aligned_size = ((b.size + 255u64) / 256u64) * 256u64
+            let final_size = if aligned_size == 0u64 { 256u64 } else { aligned_size }
+            s.ops.push(.BufferMemoryRequirements { buffer: buf.raw, size: final_size })
+            MemoryRequirements { size: final_size, alignment: 256u64, memory_type_bits: 0b111u32 }
+        }
+    }
+
+    fn allocate_memory(dev: Device, desc: MemoryAllocDesc) -> DeviceMemory fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .AllocateMemory)?
+            let id = alloc_id(mut s)
+            s.memories.insert(id, Vec.filled(desc.size, 0u8))
+            s.ops.push(.AllocateMemory { device: dev.raw, handle: id, size: desc.size, memory_type_index: desc.memory_type_index })
+            id
+        }
+        DeviceMemory { raw: id }
+    }
+
+    fn free_memory(dev: Device, move mem: DeviceMemory) {
+        let DeviceMemory { raw } = move mem
+        state.with { mut s =>
+            let _ = s.memories.remove(raw)
+            s.ops.push(.FreeMemory { handle: raw })
+        }
+    }
+
+    fn bind_buffer_memory(dev: Device, buf: Buffer, mem: DeviceMemory, offset: u64) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .BindBufferMemory)?
+            let b = s.buffers.get_cloned(buf.raw) ?? fail Error.InvalidHandle { kind: "Buffer", id: buf.raw }
+            let m = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > m.len() || b.size > m.len() - offset {
+                fail Error.Validation { message: "buffer binding exceeds memory allocation" }
+            }
+            s.buffers.insert(buf.raw, SimBufferBinding { size: b.size, bound_mem: mem.raw, bound_offset: offset })
+            s.ops.push(.BindBufferMemory { buffer: buf.raw, memory: mem.raw, offset })
+        }
+    }
+
+    fn write_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .WriteMemory)?
+            let storage = s.memories.get_cloned(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > storage.len() || data.len() > storage.len() - offset {
+                fail Error.Validation { message: "write_mapped_memory out of bounds" }
+            }
+            for i in 0..data.len() {
+                storage[offset + i] = data[i]
+            }
+            s.memories.insert(mem.raw, move storage)
+            s.ops.push(.WriteMemory { memory: mem.raw, offset, len: data.len() })
+        }
+    }
+
+    fn read_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .ReadMemory)?
+            let storage = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > storage.len() || len > storage.len() - offset {
+                fail Error.Validation { message: "read_mapped_memory out of bounds" }
+            }
+            let out: Vec<u8> = Vec.with_capacity(len)
+            for i in 0..len {
+                out.push(storage[offset + i])
+            }
+            s.ops.push(.ReadMemory { memory: mem.raw, offset, len })
+            out
+        }
+    }
+
+    fn create_fence(dev: Device, desc: FenceDesc) -> Fence fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .CreateFence)?
+            let id = alloc_id(mut s)
+            s.fences.insert(id, desc.signaled)
+            s.ops.push(.CreateFence { device: dev.raw, handle: id, signaled: desc.signaled })
+            id
+        }
+        Fence { raw: id }
+    }
+
+    fn destroy_fence(dev: Device, move fence: Fence) {
+        let Fence { raw } = move fence
+        state.with { mut s =>
+            let _ = s.fences.remove(raw)
+            s.ops.push(.DestroyFence { handle: raw })
+        }
+    }
+
+    fn wait_for_fence(dev: Device, fence: Fence, _timeout_ns: u64) -> bool fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .WaitForFence)?
+            let sig = s.fences.get_cloned(fence.raw) ?? fail Error.InvalidHandle { kind: "Fence", id: fence.raw }
+            s.ops.push(.WaitForFence { fence: fence.raw, signaled: sig })
+            sig
+        }
+    }
+
+    fn reset_fence(dev: Device, fence: Fence) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.fences.contains(fence.raw) {
+                fail Error.InvalidHandle { kind: "Fence", id: fence.raw }
+            }
+            s.fences.insert(fence.raw, false)
+            s.ops.push(.ResetFence { fence: fence.raw })
+        }
+    }
+
+    fn fence_is_signaled(dev: Device, fence: Fence) -> bool fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let sig = s.fences.get_cloned(fence.raw) ?? fail Error.InvalidHandle { kind: "Fence", id: fence.raw }
+            s.ops.push(.FenceIsSignaled { fence: fence.raw, signaled: sig })
+            sig
+        }
+    }
+
+    fn create_semaphore(dev: Device) -> Semaphore fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let id = alloc_id(mut s)
+            s.semaphores.insert(id, true)
+            s.ops.push(.CreateSemaphore { device: dev.raw, handle: id })
+            id
+        }
+        Semaphore { raw: id }
+    }
+
+    fn destroy_semaphore(dev: Device, move sem: Semaphore) {
+        let Semaphore { raw } = move sem
+        state.with { mut s =>
+            let _ = s.semaphores.remove(raw)
+            s.ops.push(.DestroySemaphore { handle: raw })
+        }
+    }
+
+    fn create_command_pool(dev: Device, desc: CommandPoolDesc) -> CommandPool fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .CreateCommandPool)?
+            let id = alloc_id(mut s)
+            s.pools.insert(id, desc.queue_family_index)
+            s.ops.push(.CreateCommandPool { device: dev.raw, handle: id, queue_family: desc.queue_family_index })
+            id
+        }
+        CommandPool { raw: id }
+    }
+
+    fn destroy_command_pool(dev: Device, move pool: CommandPool) {
+        let CommandPool { raw } = move pool
+        state.with { mut s =>
+            let _ = s.pools.remove(raw)
+            s.ops.push(.DestroyCommandPool { handle: raw })
+        }
+    }
+
+    fn allocate_command_buffer(dev: Device, pool: CommandPool) -> CommandBuffer fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.pools.contains(pool.raw) {
+                fail Error.InvalidHandle { kind: "CommandPool", id: pool.raw }
+            }
+            maybe_fault(mut s, .AllocateCommandBuffer)?
+            let id = alloc_id(mut s)
+            s.cmd_buffers.insert(id, SimCmdState { pool: pool.raw })
+            s.ops.push(.AllocateCommandBuffer { pool: pool.raw, handle: id })
+            id
+        }
+        CommandBuffer { raw: id, pool_raw: pool.raw }
+    }
+
+    fn free_command_buffer(dev: Device, pool: CommandPool, move cmd: CommandBuffer) {
+        let CommandBuffer { raw, pool_raw: _ } = move cmd
+        state.with { mut s =>
+            let _ = s.cmd_buffers.remove(raw)
+            s.ops.push(.FreeCommandBuffer { pool: pool.raw, handle: raw })
+        }
+    }
+
+    fn begin_command_buffer(dev: Device, move cmd: CommandBuffer, one_time_submit: bool) -> RecordingCommandBuffer fails { Error } {
+        let CommandBuffer { raw, pool_raw } = move cmd
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                let _ = s.cmd_buffers.remove(raw)
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .BeginCommandBuffer) catch {
+                e => {
+                    let _ = s.cmd_buffers.remove(raw)
+                    fail e
+                }
+            }
+            s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [] })
+            s.ops.push(.BeginCommandBuffer { cmd: raw, one_time: one_time_submit })
+        }
+        RecordingCommandBuffer { raw, pool_raw }
+    }
+
+    fn cmd_copy_buffer(dev: Device, mut rec: RecordingCommandBuffer, src: Buffer, dst: Buffer, src_offset: u64, dst_offset: u64, size: u64) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.buffers.contains(src.raw) {
+                fail Error.InvalidHandle { kind: "Buffer", id: src.raw }
+            }
+            if !s.buffers.contains(dst.raw) {
+                fail Error.InvalidHandle { kind: "Buffer", id: dst.raw }
+            }
+            let cb = s.cmd_buffers.get_cloned(rec.raw) ?? fail Error.InvalidHandle { kind: "CommandBuffer", id: rec.raw }
+            cb.copies.push(SimCopyCmd { src: src.raw, dst: dst.raw, src_offset, dst_offset, size })
+            s.cmd_buffers.insert(rec.raw, move cb)
+            s.ops.push(.CmdCopyBuffer { cmd: rec.raw, src: src.raw, dst: dst.raw, src_offset, dst_offset, size })
+        }
+    }
+
+    fn end_command_buffer(dev: Device, move rec: RecordingCommandBuffer) -> ExecutableCommandBuffer fails { Error } {
+        let RecordingCommandBuffer { raw, pool_raw } = move rec
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                let _ = s.cmd_buffers.remove(raw)
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .EndCommandBuffer) catch {
+                e => {
+                    let _ = s.cmd_buffers.remove(raw)
+                    fail e
+                }
+            }
+            s.ops.push(.EndCommandBuffer { cmd: raw })
+        }
+        ExecutableCommandBuffer { raw, pool_raw }
+    }
+
+    fn reset_command_buffer(dev: Device, move exec: ExecutableCommandBuffer) -> CommandBuffer fails { Error } {
+        let ExecutableCommandBuffer { raw, pool_raw } = move exec
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                let _ = s.cmd_buffers.remove(raw)
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [] })
+            s.ops.push(.ResetCommandBuffer { cmd: raw })
+        }
+        CommandBuffer { raw, pool_raw }
+    }
+
+    fn queue_submit_one(dev: Device, queue: Queue, exec: ExecutableCommandBuffer, fence: Option<view Fence>) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .QueueSubmit)?
+            let cb = s.cmd_buffers.get_cloned(exec.raw) ?? fail Error.InvalidHandle { kind: "CommandBuffer", id: exec.raw }
+            for copy in cb.copies {
+                let src_b = s.buffers.get_cloned(copy.src) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.src }
+                let dst_b = s.buffers.get_cloned(copy.dst) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.dst }
+                if src_b.bound_mem == 0u64 || dst_b.bound_mem == 0u64 {
+                    fail Error.Validation { message: "copy buffer not bound to memory" }
+                }
+                if copy.src_offset > src_b.size || copy.size > src_b.size - copy.src_offset {
+                    fail Error.Validation { message: "src copy range exceeds buffer size" }
+                }
+                if copy.dst_offset > dst_b.size || copy.size > dst_b.size - copy.dst_offset {
+                    fail Error.Validation { message: "dst copy range exceeds buffer size" }
+                }
+                let src_base = src_b.bound_offset + copy.src_offset
+                let dst_base = dst_b.bound_offset + copy.dst_offset
+                let staged: Vec<u8> = Vec.with_capacity(copy.size)
+                let src_mem = s.memories.get_view(src_b.bound_mem) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: src_b.bound_mem }
+                for i in 0..copy.size {
+                    staged.push(src_mem[src_base + i])
+                }
+                let dst_mem = s.memories.get_cloned(dst_b.bound_mem) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: dst_b.bound_mem }
+                for i in 0..copy.size {
+                    dst_mem[dst_base + i] = staged[i]
+                }
+                s.memories.insert(dst_b.bound_mem, move dst_mem)
+            }
+            let fence_raw = match fence {
+                .Some(f) => {
+                    s.fences.insert(f.raw, true)
+                    f.raw
+                }
+                .None => 0u64
+            }
+            s.ops.push(.QueueSubmit { queue: queue.raw, cmd: exec.raw, fence: fence_raw })
+        }
+    }
+
+    fn map_memory(dev: Device, mem: DeviceMemory, offset: u64, size: u64) -> MappedPtr fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .MapMemory)?
+            let storage = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > storage.len() || size > storage.len() - offset {
+                fail Error.Validation { message: "map_memory out of bounds" }
+            }
+            s.mapped.insert(mem.raw, size)
+            s.ops.push(.MapMemory { memory: mem.raw, offset, size })
+            MappedPtr { raw: mem.raw }
+        }
+    }
+
+    fn unmap_memory(dev: Device, mem: DeviceMemory) {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) { return }
+            let _ = s.mapped.remove(mem.raw)
+            s.ops.push(.UnmapMemory { memory: mem.raw })
+        }
+    }
+
+    fn write_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let mapped_size = s.mapped.get_cloned(mem.raw) ?? fail Error.Validation { message: "write_mapped_ptr on unmapped memory" }
+            if ptr.raw != mem.raw {
+                fail Error.Validation { message: "MappedPtr does not match DeviceMemory" }
+            }
+            if offset > mapped_size || data.len() > mapped_size - offset {
+                fail Error.Validation { message: "write_mapped_ptr out of bounds" }
+            }
+            let storage = s.memories.get_cloned(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > storage.len() || data.len() > storage.len() - offset {
+                fail Error.Validation { message: "write_mapped_ptr exceeds memory size" }
+            }
+            for i in 0..data.len() {
+                storage[offset + i] = data[i]
+            }
+            s.memories.insert(mem.raw, move storage)
+            s.ops.push(.WriteMemory { memory: mem.raw, offset, len: data.len() })
+        }
+    }
+
+    fn read_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let mapped_size = s.mapped.get_cloned(mem.raw) ?? fail Error.Validation { message: "read_mapped_ptr on unmapped memory" }
+            if ptr.raw != mem.raw {
+                fail Error.Validation { message: "MappedPtr does not match DeviceMemory" }
+            }
+            if offset > mapped_size || len > mapped_size - offset {
+                fail Error.Validation { message: "read_mapped_ptr out of bounds" }
+            }
+            let storage = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > storage.len() || len > storage.len() - offset {
+                fail Error.Validation { message: "read_mapped_ptr exceeds memory size" }
+            }
+            let out: Vec<u8> = Vec.with_capacity(len)
+            for i in 0..len {
+                out.push(storage[offset + i])
+            }
+            s.ops.push(.ReadMemory { memory: mem.raw, offset, len })
+            out
+        }
+    }
+
+    fn buffer_device_address(dev: Device, buf: Buffer) -> u64 fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.buffers.contains(buf.raw) {
+                fail Error.InvalidHandle { kind: "Buffer", id: buf.raw }
+            }
+            let addr = 0x1000_0000_0000u64 + buf.raw * 0x10000u64
+            s.ops.push(.BufferDeviceAddress { buffer: buf.raw, address: addr })
+            addr
+        }
+    }
+
+    fn create_image(dev: Device, desc: ImageDesc) -> Image fails { Error } {
+        let id = state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .CreateImage)?
+            let id = alloc_id(mut s)
+            let raw_size = desc.width.to_u64() * desc.height.to_u64() * desc.depth.to_u64() * 4u64
+            let aligned = ((raw_size + 255u64) / 256u64) * 256u64
+            let final_size = if aligned == 0u64 { 256u64 } else { aligned }
+            s.images.insert(id, SimImageBinding {
+                width: desc.width
+                height: desc.height
+                depth: desc.depth
+                size: final_size
+            })
+            s.ops.push(.CreateImage { device: dev.raw, handle: id, width: desc.width, height: desc.height })
+            id
+        }
+        Image { raw: id }
+    }
+
+    fn destroy_image(dev: Device, move img: Image) {
+        let Image { raw } = move img
+        state.with { mut s =>
+            let _ = s.images.remove(raw)
+            s.ops.push(.DestroyImage { handle: raw })
+        }
+    }
+
+    fn image_memory_requirements(dev: Device, img: Image) -> MemoryRequirements fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let ib = s.images.get_view(img.raw) ?? fail Error.InvalidHandle { kind: "Image", id: img.raw }
+            s.ops.push(.ImageMemoryRequirements { image: img.raw, size: ib.size })
+            MemoryRequirements { size: ib.size, alignment: 256u64, memory_type_bits: 0b111u32 }
+        }
+    }
+
+    fn bind_image_memory(dev: Device, img: Image, mem: DeviceMemory, offset: u64) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .BindImageMemory)?
+            let ib = s.images.get_cloned(img.raw) ?? fail Error.InvalidHandle { kind: "Image", id: img.raw }
+            let m = s.memories.get_view(mem.raw) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: mem.raw }
+            if offset > m.len() || ib.size > m.len() - offset {
+                fail Error.Validation { message: "image binding exceeds memory allocation" }
+            }
+            s.images.insert(img.raw, SimImageBinding {
+                width: ib.width
+                height: ib.height
+                depth: ib.depth
+                size: ib.size
+                bound_mem: mem.raw
+                bound_offset: offset
+            })
+            s.ops.push(.BindImageMemory { image: img.raw, memory: mem.raw, offset })
+        }
+    }
+
+    fn ops() -> Vec<SimOp> {
+        state.with { s => s.ops.clone() }
+    }
+
+    fn op_count() -> u64 {
+        state.with { s => s.ops.len() }
+    }
+
+    fn clear_ops() {
+        state.with { mut s =>
+            s.ops.clear()
+        }
+    }
+
+    fn live_instances() -> u64 { state.with { s => s.instances.len() } }
+    fn live_devices() -> u64 { state.with { s => s.devices.len() } }
+    fn live_buffers() -> u64 { state.with { s => s.buffers.len() } }
+    fn live_images() -> u64 { state.with { s => s.images.len() } }
+    fn live_memories() -> u64 { state.with { s => s.memories.len() } }
+    fn mapped_memories() -> u64 { state.with { s => s.mapped.len() } }
+    fn live_fences() -> u64 { state.with { s => s.fences.len() } }
+    fn live_semaphores() -> u64 { state.with { s => s.semaphores.len() } }
+    fn live_command_pools() -> u64 { state.with { s => s.pools.len() } }
+    fn live_command_buffers() -> u64 { state.with { s => s.cmd_buffers.len() } }
+
+    fn inject_fault(op: SimFaultOp, err: vk.raw.VkError, skip: u32, count: u32) {
+        state.with { mut s =>
+            s.faults.push(SimFaultRule { op, err, skip, remaining: count })
+        }
+    }
+
+    fn add_mock_device(info: PhysicalDeviceInfo, queues: Vec<QueueFamilyInfo>, mem: MemoryProperties) {
+        state.with { mut s =>
+            let id = alloc_id(mut s)
+            s.mock_devices.push(SimMockDevice {
+                handle: id
+                info: clone_info(info)
+                queues: queues.clone()
+                mem: clone_mem_props(mem)
+            })
+        }
+    }
+
+    fn reset_mock_devices() {
+        state.with { mut s =>
+            s.mock_devices.clear()
+        }
+    }
+}

@@ -1,0 +1,814 @@
+namespace vk_gen
+
+@derive(Eq, Show)
+pub enum ParseError {
+    Xml { detail: str }
+    InvalidSpec { detail: str }
+}
+
+priv const CORE_EXTENSIONS: [str; 8] = [
+    "VK_KHR_surface",
+    "VK_KHR_swapchain",
+    "VK_EXT_debug_utils",
+    "VK_KHR_portability_enumeration",
+    "VK_EXT_headless_surface",
+    "VK_KHR_get_physical_device_properties2",
+    "VK_KHR_dynamic_rendering",
+    "VK_KHR_synchronization2",
+]
+
+priv const ALLOWED_PLATFORMS: [str; 8] = [
+    "win32",
+    "xlib",
+    "xcb",
+    "wayland",
+    "macos",
+    "metal",
+    "ios",
+    "xlib_xrandr",
+]
+
+/// Returns true when a comma-separated `api` or `supported` attribute allows `vulkan`.
+/// Attributes absent from vk.xml apply to all APIs (including vulkan).
+priv fn allows_vulkan_api(opt: Option<str>) -> bool {
+    match opt {
+        .None => true
+        .Some(raw) => {
+            if raw.is_empty() { return true }
+            if raw == "disabled" { return false }
+            let parts = raw.split(",")
+            for p in parts {
+                if p.trim() == "vulkan" {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+priv fn is_core_extension(name: str) -> bool {
+    for ext in CORE_EXTENSIONS {
+        if ext == name { return true }
+    }
+    false
+}
+
+priv fn is_allowed_platform(platform: str) -> bool {
+    for p in ALLOWED_PLATFORMS {
+        if p == platform { return true }
+    }
+    false
+}
+
+priv fn count_stars(s: str) -> u32 {
+    let n: u32 = 0
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if b[i] == '*' { n += 1 }
+    }
+    n
+}
+
+priv fn parse_u64_digits(s: str) -> Option<u64> {
+    let trimmed = s.trim()
+    if trimmed.is_empty() { return .None }
+    try {
+        .Some(std.num.parse_u64(trimmed)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+}
+
+priv fn parse_feature_minor(num: str, max_minor: u32) -> bool {
+    let parts = num.split(".")
+    if parts.len() != 2 { return false }
+    let maj = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+    let min = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+    maj == 1 && min <= max_minor.to_u64()
+}
+
+priv fn compute_ext_enum_value(extnumber_str: str, offset_str: str, negative: bool) -> Option<str> {
+    let ext_num = parse_u64_digits(extnumber_str)
+    let offset = parse_u64_digits(offset_str)
+    if ext_num is .Some(en) && offset is .Some(off) {
+        if en == 0 { return .None }
+        let val = 1_000_000_000u64 + (en - 1) * 1000 + off
+        if negative {
+            .Some("-$val")
+        } else {
+            .Some("$val")
+        }
+    } else {
+        .None
+    }
+}
+
+priv fn bitpos_to_hex(bitpos_str: str) -> Option<str> {
+    let pos = parse_u64_digits(bitpos_str)
+    if pos is .Some(p) {
+        if p >= 64 { return .None }
+        let val = 1u64 << p
+        .Some("$val")
+    } else {
+        .None
+    }
+}
+
+/// Extracts C declaration metadata from a `<member>` or `<param>` element using
+/// exact ordered text/element items.
+priv fn parse_decl_node(doc: XmlDoc, id: u64) -> (str, str, u32, bool, str, u32) {
+    let c_type = ""
+    let name = ""
+    let ptr_depth: u32 = 0
+    let is_const_ptr = false
+    let array_len = ""
+    let bitfield_bits: u32 = 0
+    let seen_type = false
+    let seen_name = false
+    let before_type = std.bytes.Bytes.new()
+    let between = std.bytes.Bytes.new()
+    let after_name = std.bytes.Bytes.new()
+    let enum_array = ""
+
+    if doc.nodes.get_view(id) is .Some(n) {
+        for item in n.items {
+            match item {
+                .Text(t) => {
+                    if !seen_type {
+                        before_type.push_str(t)
+                    } else if !seen_name {
+                        between.push_str(t)
+                    } else {
+                        after_name.push_str(t)
+                    }
+                }
+                .Elem(cid) => {
+                    let ctag = doc.tag(cid)
+                    if ctag == "type" && !seen_type {
+                        c_type = doc.all_text(cid).trim()
+                        seen_type = true
+                    } else if ctag == "name" && !seen_name {
+                        name = doc.all_text(cid).trim()
+                        seen_name = true
+                    } else if ctag == "enum" && seen_name {
+                        enum_array = doc.all_text(cid).trim()
+                    }
+                }
+            }
+        }
+    }
+
+    let between_str = (between.to_str() ?? "")
+    ptr_depth = count_stars(between_str)
+    let before_str = (before_type.to_str() ?? "")
+    is_const_ptr = ptr_depth > 0 && before_str.contains("const")
+
+    let after_str = (after_name.to_str() ?? "").trim()
+    if !enum_array.is_empty() {
+        array_len = enum_array
+    } else if after_str.starts_with("[") {
+        if after_str.contains("]") {
+            array_len = after_str
+        } else {
+            array_len = ""
+        }
+    } else if after_str.starts_with(":") {
+        let rest = after_str[1..].trim()
+        if parse_u64_digits(rest) is .Some(bits) {
+            bitfield_bits = bits.to_u32()
+        }
+    }
+
+    (c_type, name, ptr_depth, is_const_ptr, array_len, bitfield_bits)
+}
+
+priv fn find_enum_index(enums: Vec<EnumDef>, name: str) -> Option<u64> {
+    for i in 0..enums.len() {
+        if enums[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn enum_has_item(e: EnumDef, name: str) -> bool {
+    for item in e.items {
+        if item.name == name { return true }
+    }
+    false
+}
+
+priv fn find_struct_index(structs: Vec<StructDef>, name: str) -> Option<u64> {
+    for i in 0..structs.len() {
+        if structs[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_command_index(cmds: Vec<CommandDef>, name: str) -> Option<u64> {
+    for i in 0..cmds.len() {
+        if cmds[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn parse_header_version(raw: str) -> Option<str> {
+    // e.g. "#define VK_HEADER_VERSION 341"
+    let trimmed = raw.trim()
+    if !trimmed.contains("VK_HEADER_VERSION") { return .None }
+    let parts = trimmed.split(" ")
+    if parts.len() == 0 { return .None }
+    let last = parts[parts.len() - 1].trim()
+    if parse_u64_digits(last) is .Some(_) {
+        .Some(last)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_enum_block(doc: XmlDoc, node_id: u64, is_bitmask: bool) -> EnumDef {
+    let name = doc.attr(node_id, "name") ?? ""
+    let bitwidth: u32 = match doc.attr(node_id, "bitwidth") {
+        .Some(bw) => (parse_u64_digits(bw) ?? 32).to_u32()
+        .None => 32
+    }
+    let is_signed = name == "VkResult"
+    let items: Vec<EnumItem> = []
+    let children = doc.child_elems(node_id)
+    for cid in children {
+        if doc.tag(cid) != "enum" { continue }
+        if !allows_vulkan_api(doc.attr(cid, "api")) { continue }
+        let iname = doc.attr(cid, "name") ?? ""
+        if iname.is_empty() { continue }
+        if doc.attr(cid, "alias") is .Some(alias_name) {
+            items.push(EnumItem { name: iname, value: "", is_negative: false, alias_of: alias_name })
+            continue
+        }
+        if doc.attr(cid, "value") is .Some(val) {
+            let neg = val.trim().starts_with("-")
+            if neg { is_signed = true }
+            items.push(EnumItem { name: iname, value: val.trim(), is_negative: neg, alias_of: "" })
+        } else if doc.attr(cid, "bitpos") is .Some(bp) {
+            if bitpos_to_hex(bp) is .Some(val) {
+                items.push(EnumItem { name: iname, value: val, is_negative: false, alias_of: "" })
+            }
+        }
+    }
+    EnumDef { name, is_bitmask, bitwidth, is_signed, items }
+}
+
+/// Groups consecutive C bitfield members into packed `u32` storage fields so `@repr(C)`
+/// layout matches C ABI exactly.
+priv fn pack_bitfields(move raw_members: Vec<MemberDef>) -> Vec<MemberDef> {
+    let out: Vec<MemberDef> = []
+    let acc_bits: u32 = 0
+    let pack_idx: u32 = 0
+    for m in move raw_members {
+        if m.bitfield_bits == 0 {
+            if acc_bits > 0 {
+                out.push(MemberDef {
+                    name: "bitfield_$pack_idx"
+                    c_type: "uint32_t"
+                })
+                pack_idx += 1
+                acc_bits = 0
+            }
+            out.push(move m)
+        } else {
+            acc_bits += m.bitfield_bits
+            if acc_bits >= 32 {
+                out.push(MemberDef {
+                    name: "bitfield_$pack_idx"
+                    c_type: "uint32_t"
+                })
+                pack_idx += 1
+                acc_bits -= 32
+            }
+        }
+    }
+    if acc_bits > 0 {
+        out.push(MemberDef {
+            name: "bitfield_$pack_idx"
+            c_type: "uint32_t"
+        })
+    }
+    out
+}
+
+priv fn parse_struct_node(doc: XmlDoc, node_id: u64, is_union: bool) -> StructDef {
+    let name = doc.attr(node_id, "name") ?? ""
+    if doc.attr(node_id, "alias") is .Some(alias_of) {
+        return StructDef { name, is_union, alias_of, from_extension: false, enabled: false, members: [] }
+    }
+    let raw_members: Vec<MemberDef> = []
+    let children = doc.child_elems(node_id)
+    for cid in children {
+        if doc.tag(cid) != "member" { continue }
+        if !allows_vulkan_api(doc.attr(cid, "api")) { continue }
+        let parsed = parse_decl_node(doc, cid)
+        let c_type = parsed.0
+        let mname = parsed.1
+        let ptr_depth = parsed.2
+        let is_const_ptr = parsed.3
+        let array_len = parsed.4
+        let bitfield_bits = parsed.5
+        if mname.is_empty() || c_type.is_empty() { continue }
+        let default_enum_value = doc.attr(cid, "values") ?? ""
+        let len_attr = doc.attr(cid, "len") ?? ""
+        let optional = doc.has_attr(cid, "optional")
+        raw_members.push(MemberDef {
+            name: mname
+            c_type
+            ptr_depth
+            is_const_ptr
+            array_len
+            bitfield_bits
+            default_enum_value
+            len_attr
+            optional
+        })
+    }
+    let members = if is_union { raw_members } else { pack_bitfields(move raw_members) }
+    StructDef { name, is_union, alias_of: "", from_extension: false, enabled: false, members }
+}
+
+priv fn parse_command_node(doc: XmlDoc, node_id: u64) -> Option<CommandDef> {
+    if !allows_vulkan_api(doc.attr(node_id, "api")) { return .None }
+    if doc.attr(node_id, "alias") is .Some(alias_of) {
+        let name = doc.attr(node_id, "name") ?? ""
+        if name.is_empty() { return .None }
+        return .Some(CommandDef { name, return_type: "", alias_of })
+    }
+    let cmd_name = ""
+    let return_type = "void"
+    let params: Vec<ParamDef> = []
+    let success_codes: Vec<str> = []
+    let error_codes: Vec<str> = []
+
+    if doc.attr(node_id, "successcodes") is .Some(sc) {
+        for part in sc.split(",") {
+            let t = part.trim()
+            if !t.is_empty() { success_codes.push(t) }
+        }
+    }
+    if doc.attr(node_id, "errorcodes") is .Some(ec) {
+        for part in ec.split(",") {
+            let t = part.trim()
+            if !t.is_empty() { error_codes.push(t) }
+        }
+    }
+
+    let children = doc.child_elems(node_id)
+    for cid in children {
+        let ctag = doc.tag(cid)
+        if ctag == "proto" {
+            let parsed = parse_decl_node(doc, cid)
+            if !parsed.0.is_empty() { return_type = parsed.0 }
+            if !parsed.1.is_empty() { cmd_name = parsed.1 }
+        } else if ctag == "param" {
+            if !allows_vulkan_api(doc.attr(cid, "api")) { continue }
+            let parsed = parse_decl_node(doc, cid)
+            let ptype = parsed.0
+            let pname = parsed.1
+            let ptr_depth = parsed.2
+            let is_const_ptr = parsed.3
+            let array_len = parsed.4
+            if pname.is_empty() || ptype.is_empty() { continue }
+            let optional = doc.has_attr(cid, "optional")
+            params.push(ParamDef { name: pname, c_type: ptype, ptr_depth, is_const_ptr, array_len, optional })
+        }
+    }
+    if cmd_name.is_empty() { return .None }
+    .Some(CommandDef { name: cmd_name, return_type, params, success_codes, error_codes })
+}
+
+priv fn is_builtin_c_type(t: str) -> bool {
+    match t {
+        "void" | "char" | "float" | "double"
+        | "int" | "uint8_t" | "int8_t"
+        | "uint16_t" | "int16_t"
+        | "uint32_t" | "int32_t"
+        | "uint64_t" | "int64_t"
+        | "size_t" | "ssize_t" | "intptr_t" | "uintptr_t" => true
+        _ => false
+    }
+}
+
+priv fn has_type(known: Map<str, bool>, name: str) -> bool {
+    known.contains(name)
+}
+
+/// Parses Vulkan `vk.xml` bytes into a resolved, pruned `Registry`.
+pub fn parse_vk_xml(bytes: [u8], opts: GenOptions) -> (Registry, GenStats) fails { ParseError } {
+    let doc = parse_xml(bytes) catch {
+        e => fail ParseError.Xml { detail: "$e" }
+    }
+    let reg = Registry {}
+    let stats = GenStats {}
+
+    let top_children = doc.child_elems(doc.root)
+    for cid in top_children {
+        let tag = doc.tag(cid)
+        if tag == "types" {
+            let tchildren = doc.child_elems(cid)
+            for tid in tchildren {
+                if doc.tag(tid) != "type" { continue }
+                if !allows_vulkan_api(doc.attr(tid, "api")) { continue }
+                let cat = doc.attr(tid, "category") ?? ""
+                match cat {
+                    "define" => {
+                        if doc.first_child(tid, "name") is .Some(nid) {
+                            if doc.all_text(nid).trim() == "VK_HEADER_VERSION" {
+                                if parse_header_version(doc.all_text(tid)) is .Some(hv) {
+                                    reg.header_version = hv
+                                }
+                            }
+                        }
+                    }
+                    "handle" => {
+                        if doc.attr(tid, "alias") is .Some(alias_of) {
+                            let hname = doc.attr(tid, "name") ?? ""
+                            if !hname.is_empty() {
+                                reg.handles.push(HandleDef { name: hname, dispatchable: true, alias_of })
+                            }
+                        } else {
+                            let hname = match doc.first_child(tid, "name") {
+                                .Some(nid) => doc.all_text(nid).trim()
+                                .None => doc.attr(tid, "name") ?? ""
+                            }
+                            let htype = match doc.first_child(tid, "type") {
+                                .Some(tyid) => doc.all_text(tyid).trim()
+                                .None => ""
+                            }
+                            if !hname.is_empty() {
+                                let dispatchable = htype == "VK_DEFINE_HANDLE"
+                                reg.handles.push(HandleDef { name: hname, dispatchable, alias_of: "" })
+                            }
+                        }
+                    }
+                    "basetype" => {
+                        let bname = match doc.first_child(tid, "name") {
+                            .Some(nid) => doc.all_text(nid).trim()
+                            .None => doc.attr(tid, "name") ?? ""
+                        }
+                        let btype = match doc.first_child(tid, "type") {
+                            .Some(tyid) => doc.all_text(tyid).trim()
+                            .None => ""
+                        }
+                        if !bname.is_empty() && !btype.is_empty() {
+                            reg.basetypes.push(BasetypeDef { name: bname, c_type: btype })
+                        }
+                    }
+                    "bitmask" => {
+                        if doc.attr(tid, "alias") is .Some(alias_of) {
+                            let bname = doc.attr(tid, "name") ?? ""
+                            if !bname.is_empty() {
+                                reg.basetypes.push(BasetypeDef {
+                                    name: bname
+                                    c_type: alias_of
+                                    is_bitmask: true
+                                })
+                            }
+                        } else {
+                            let bname = match doc.first_child(tid, "name") {
+                                .Some(nid) => doc.all_text(nid).trim()
+                                .None => ""
+                            }
+                            let btype = match doc.first_child(tid, "type") {
+                                .Some(tyid) => doc.all_text(tyid).trim()
+                                .None => "VkFlags"
+                            }
+                            let req = doc.attr(tid, "requires") ?? (doc.attr(tid, "bitvalues") ?? "")
+                            if !bname.is_empty() {
+                                reg.basetypes.push(BasetypeDef {
+                                    name: bname
+                                    c_type: btype
+                                    is_bitmask: true
+                                    requires_enum: req
+                                })
+                            }
+                        }
+                    }
+                    "funcpointer" => {
+                        let fp_name = match doc.first_child(tid, "proto") {
+                            .Some(pid) => match doc.first_child(pid, "name") {
+                                .Some(nid) => doc.all_text(nid).trim()
+                                .None => ""
+                            }
+                            .None => match doc.first_child(tid, "name") {
+                                .Some(nid) => doc.all_text(nid).trim()
+                                .None => doc.attr(tid, "name") ?? ""
+                            }
+                        }
+                        if !fp_name.is_empty() {
+                            reg.func_ptrs.push(fp_name)
+                        }
+                    }
+                    "struct" => {
+                        let sd = parse_struct_node(doc, tid, false)
+                        if !sd.name.is_empty() {
+                            reg.structs.push(move sd)
+                        }
+                    }
+                    "union" => {
+                        let ud = parse_struct_node(doc, tid, true)
+                        if !ud.name.is_empty() {
+                            reg.structs.push(move ud)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if tag == "enums" {
+            let ename = doc.attr(cid, "name") ?? ""
+            let etype = doc.attr(cid, "type") ?? ""
+            if ename == "API Constants" {
+                let children = doc.child_elems(cid)
+                for eid in children {
+                    if doc.tag(eid) != "enum" { continue }
+                    if !allows_vulkan_api(doc.attr(eid, "api")) { continue }
+                    let cname = doc.attr(eid, "name") ?? ""
+                    if cname.is_empty() { continue }
+                    let alias_of = doc.attr(eid, "alias") ?? ""
+                    let raw_val = doc.attr(eid, "value") ?? ""
+                    reg.constants.push(ConstantDef { name: cname, raw_value: raw_val, alias_of })
+                }
+            } else if etype == "enum" {
+                reg.enums.push(parse_enum_block(doc, cid, false))
+            } else if etype == "bitmask" {
+                reg.enums.push(parse_enum_block(doc, cid, true))
+            }
+        } else if tag == "commands" {
+            let children = doc.child_elems(cid)
+            for cmd_id in children {
+                if doc.tag(cmd_id) != "command" { continue }
+                if parse_command_node(doc, cmd_id) is .Some(cmd) {
+                    reg.commands.push(move cmd)
+                }
+            }
+        }
+    }
+
+    // Resolve struct/union aliases now that all base definitions are collected.
+    let struct_map: Map<str, u64> = Map.new()
+    for i in 0..reg.structs.len() {
+        struct_map.insert(reg.structs[i].name.clone(), i)
+    }
+    for i in 0..reg.structs.len() {
+        let alias_of = reg.structs[i].alias_of.clone()
+        if alias_of.is_empty() { continue }
+        if struct_map.get_view(alias_of) is .Some(src_idx) {
+            let src_members = reg.structs[src_idx].members.clone()
+            let src_union = reg.structs[src_idx].is_union
+            reg.structs[i].members = src_members
+            reg.structs[i].is_union = src_union
+        }
+    }
+
+    // Resolve command aliases.
+    let cmd_map: Map<str, u64> = Map.new()
+    for i in 0..reg.commands.len() {
+        cmd_map.insert(reg.commands[i].name.clone(), i)
+    }
+    for i in 0..reg.commands.len() {
+        let alias_of = reg.commands[i].alias_of.clone()
+        if alias_of.is_empty() { continue }
+        if cmd_map.get_view(alias_of) is .Some(src_idx) {
+            let rt = reg.commands[src_idx].return_type.clone()
+            let ps = reg.commands[src_idx].params.clone()
+            let sc = reg.commands[src_idx].success_codes.clone()
+            let ec = reg.commands[src_idx].error_codes.clone()
+            reg.commands[i].return_type = rt
+            reg.commands[i].params = ps
+            reg.commands[i].success_codes = sc
+            reg.commands[i].error_codes = ec
+        }
+    }
+
+    // Build enum lookup map for fast extension enum patching.
+    let enum_map: Map<str, u64> = Map.new()
+    for i in 0..reg.enums.len() {
+        enum_map.insert(reg.enums[i].name.clone(), i)
+    }
+
+    // Walk <feature> and <extensions>/<extension> to enable items and apply enum extensions.
+    for cid in top_children {
+        let tag = doc.tag(cid)
+        if tag == "feature" {
+            if !allows_vulkan_api(doc.attr(cid, "api")) { continue }
+            let num = doc.attr(cid, "number") ?? ""
+            if !parse_feature_minor(num, opts.max_minor) { continue }
+            apply_feature_or_ext(doc, cid, false, "", mut reg, mut enum_map, struct_map, cmd_map)
+        } else if tag == "extensions" {
+            let ext_children = doc.child_elems(cid)
+            for eid in ext_children {
+                if doc.tag(eid) != "extension" { continue }
+                if !allows_vulkan_api(doc.attr(eid, "supported")) { continue }
+                let ename = doc.attr(eid, "name") ?? ""
+                let ext_num = doc.attr(eid, "number") ?? ""
+                let platform = doc.attr(eid, "platform") ?? ""
+                let wanted = if opts.all_extensions {
+                    platform.is_empty() || is_allowed_platform(platform)
+                } else {
+                    is_core_extension(ename)
+                }
+                if !wanted { continue }
+                stats.extensions_enabled += 1
+                apply_feature_or_ext(doc, eid, true, ext_num, mut reg, mut enum_map, struct_map, cmd_map)
+            }
+        }
+    }
+
+    // Mark types transitively referenced by enabled structs/unions/commands.
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..reg.structs.len() {
+            if !reg.structs[i].enabled { continue }
+            let mcount = reg.structs[i].members.len()
+            for j in 0..mcount {
+                let ct = reg.structs[i].members[j].c_type.clone()
+                if struct_map.get_view(ct) is .Some(dep_idx) {
+                    if !reg.structs[dep_idx].enabled {
+                        reg.structs[dep_idx].enabled = true
+                        reg.structs[dep_idx].from_extension = reg.structs[i].from_extension
+                        changed = true
+                    }
+                }
+            }
+        }
+        for i in 0..reg.commands.len() {
+            if !reg.commands[i].enabled { continue }
+            let pcount = reg.commands[i].params.len()
+            for j in 0..pcount {
+                let ct = reg.commands[i].params[j].c_type.clone()
+                if struct_map.get_view(ct) is .Some(dep_idx) {
+                    if !reg.structs[dep_idx].enabled {
+                        reg.structs[dep_idx].enabled = true
+                        reg.structs[dep_idx].from_extension = reg.commands[i].from_extension
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Build set of all known types for pruning references to unsupported platform types.
+    let known: Map<str, bool> = Map.new()
+    for h in reg.handles { known.insert(h.name.clone(), true) }
+    for b in reg.basetypes { known.insert(b.name.clone(), true) }
+    for e in reg.enums { known.insert(e.name.clone(), true) }
+    for fp in reg.func_ptrs { known.insert(fp.clone(), true) }
+    for s in reg.structs {
+        if s.enabled {
+            known.insert(s.name.clone(), true)
+        }
+    }
+
+    // Iteratively drop structs/unions referencing unknown types.
+    let prune_changed = true
+    while prune_changed {
+        prune_changed = false
+        for i in 0..reg.structs.len() {
+            if !reg.structs[i].enabled { continue }
+            let mcount = reg.structs[i].members.len()
+            for j in 0..mcount {
+                let ct = reg.structs[i].members[j].c_type.clone()
+                let is_ptr = reg.structs[i].members[j].ptr_depth > 0
+                if !is_builtin_c_type(ct) && !has_type(known, ct) && !is_ptr {
+                    let sname = reg.structs[i].name.clone()
+                    reg.structs[i].enabled = false
+                    let _ = known.remove(sname.clone())
+                    reg.warnings.push("dropped struct $sname: unknown type $ct")
+                    prune_changed = true
+                    break
+                }
+            }
+        }
+    }
+
+    // Drop commands referencing unknown non-pointer value types.
+    for i in 0..reg.commands.len() {
+        if !reg.commands[i].enabled { continue }
+        let bad = false
+        let bad_type = ""
+        let rt = reg.commands[i].return_type.clone()
+        if !is_builtin_c_type(rt) && !has_type(known, rt) {
+            bad = true
+            bad_type = rt
+        }
+        if !bad {
+            let pcount = reg.commands[i].params.len()
+            for j in 0..pcount {
+                let ct = reg.commands[i].params[j].c_type.clone()
+                let is_ptr = reg.commands[i].params[j].ptr_depth > 0
+                if !is_builtin_c_type(ct) && !has_type(known, ct) && !is_ptr {
+                    bad = true
+                    bad_type = ct
+                    break
+                }
+            }
+        }
+        if bad {
+            let cname = reg.commands[i].name.clone()
+            reg.commands[i].enabled = false
+            reg.warnings.push("dropped command $cname: unknown type $bad_type")
+        }
+    }
+
+    stats.header_version = reg.header_version.clone()
+    for w in reg.warnings { stats.warnings.push(w.clone()) }
+    (reg, stats)
+}
+
+priv fn apply_feature_or_ext(
+    doc: XmlDoc,
+    node_id: u64,
+    is_ext: bool,
+    ext_num_default: str,
+    mut reg: Registry,
+    mut enum_map: Map<str, u64>,
+    struct_map: Map<str, u64>,
+    cmd_map: Map<str, u64>,
+) {
+    let children = doc.child_elems(node_id)
+    for rid in children {
+        if doc.tag(rid) != "require" { continue }
+        if !allows_vulkan_api(doc.attr(rid, "api")) { continue }
+        let items = doc.child_elems(rid)
+        for iid in items {
+            let itag = doc.tag(iid)
+            let iname = doc.attr(iid, "name") ?? ""
+            if iname.is_empty() { continue }
+            if itag == "type" {
+                if struct_map.get_view(iname) is .Some(sidx) {
+                    if !reg.structs[sidx].enabled {
+                        reg.structs[sidx].enabled = true
+                        reg.structs[sidx].from_extension = is_ext
+                    }
+                }
+            } else if itag == "command" {
+                if cmd_map.get_view(iname) is .Some(cidx) {
+                    if !reg.commands[cidx].enabled {
+                        reg.commands[cidx].enabled = true
+                        reg.commands[cidx].from_extension = is_ext
+                    }
+                }
+            } else if itag == "enum" {
+                if doc.attr(iid, "extends") is .Some(target) {
+                    let eidx: u64 = match enum_map.get_view(target) {
+                        .Some(existing) => existing
+                        .None => {
+                            let idx = reg.enums.len()
+                            reg.enums.push(EnumDef {
+                                name: target.clone()
+                                is_bitmask: target.contains("FlagBits")
+                                is_signed: target == "VkResult"
+                            })
+                            enum_map.insert(target.clone(), idx)
+                            idx
+                        }
+                    }
+                    if doc.attr(iid, "alias") is .Some(alias_of) {
+                        if target == "VkResult" {
+                            reg.result_aliases.insert(iname.clone(), alias_of.clone())
+                        }
+                        if !enum_has_item(reg.enums[eidx], iname) {
+                            reg.enums[eidx].items.push(EnumItem {
+                                name: iname
+                                value: ""
+                                is_negative: false
+                                alias_of
+                            })
+                        }
+                        continue
+                    }
+                    let val_opt: Option<str> = .None
+                    let is_neg = false
+                    if doc.attr(iid, "value") is .Some(v) {
+                        let tv = v.trim()
+                        is_neg = tv.starts_with("-")
+                        val_opt = .Some(tv)
+                    } else if doc.attr(iid, "bitpos") is .Some(bp) {
+                        val_opt = bitpos_to_hex(bp)
+                    } else if doc.attr(iid, "offset") is .Some(off) {
+                        let en = doc.attr(iid, "extnumber") ?? ext_num_default
+                        let dir = doc.attr(iid, "dir") ?? ""
+                        is_neg = dir == "-"
+                        val_opt = compute_ext_enum_value(en, off, is_neg)
+                    }
+                    if val_opt is .Some(val) {
+                        if is_neg { reg.enums[eidx].is_signed = true }
+                        if !enum_has_item(reg.enums[eidx], iname) {
+                            reg.enums[eidx].items.push(EnumItem {
+                                name: iname
+                                value: val
+                                is_negative: is_neg
+                                alias_of: ""
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "vk_gen"
+    entry: "vk_gen.main"
+    deps: [Dep { name: "xml", source: .Blood }]
+}

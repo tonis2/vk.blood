@@ -1,0 +1,13 @@
+Package {
+    name: "vk"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["vk_blood_*", "@indirect"]
+        common: Link {
+            c_sources: ["c/vk_shim.c"]
+        }
+        linux: Link {
+            libs: ["dl"]
+        }
+    }
+}

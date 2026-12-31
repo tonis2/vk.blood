@@ -1,0 +1,1022 @@
+namespace vk
+
+/// Low-level C shim for runtime Vulkan loader bootstrap and extracting stable
+/// heap addresses from pinned `Vec<T>` buffers.
+pub extern service VkShim {
+    fn dlopen(path: std.ffi.CStr) -> u64 = "vk_blood_dlopen"
+    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "vk_blood_dlsym"
+    fn dlclose(handle: u64) = "vk_blood_dlclose"
+    fn memcpy(dst: u64, src: u64, len: u64) = "vk_blood_memcpy"
+
+    fn addr_u8s(@ptr xs: [u8]) -> u64 = "vk_blood_addr"
+    fn addr_mut_u8s(@ptr mut xs: [u8]) -> u64 = "vk_blood_addr"
+    fn addr_u32s(@ptr xs: [u32]) -> u64 = "vk_blood_addr"
+    fn addr_mut_u32s(@ptr mut xs: [u32]) -> u64 = "vk_blood_addr"
+    fn addr_u64s(@ptr xs: [u64]) -> u64 = "vk_blood_addr"
+    fn addr_mut_u64s(@ptr mut xs: [u64]) -> u64 = "vk_blood_addr"
+    fn addr_f32s(@ptr xs: [f32]) -> u64 = "vk_blood_addr"
+
+    fn addr_app_info(@ptr xs: [vk.raw.ApplicationInfo]) -> u64 = "vk_blood_addr"
+    fn addr_inst_ci(@ptr xs: [vk.raw.InstanceCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_queue_ci(@ptr xs: [vk.raw.DeviceQueueCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_dev_ci(@ptr xs: [vk.raw.DeviceCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_mut_ext_props(@ptr mut xs: [vk.raw.ExtensionProperties]) -> u64 = "vk_blood_addr"
+    fn addr_mut_layer_props(@ptr mut xs: [vk.raw.LayerProperties]) -> u64 = "vk_blood_addr"
+    fn addr_mut_pdev_props(@ptr mut xs: [vk.raw.PhysicalDeviceProperties]) -> u64 = "vk_blood_addr"
+    fn addr_mut_queue_props(@ptr mut xs: [vk.raw.QueueFamilyProperties]) -> u64 = "vk_blood_addr"
+    fn addr_mut_mem_props(@ptr mut xs: [vk.raw.PhysicalDeviceMemoryProperties]) -> u64 = "vk_blood_addr"
+    fn addr_buf_ci(@ptr xs: [vk.raw.BufferCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_mut_mem_reqs(@ptr mut xs: [vk.raw.MemoryRequirements]) -> u64 = "vk_blood_addr"
+    fn addr_mem_ai(@ptr xs: [vk.raw.MemoryAllocateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_mem_flags_info(@ptr xs: [vk.raw.MemoryAllocateFlagsInfo]) -> u64 = "vk_blood_addr"
+    fn addr_bda_info(@ptr xs: [vk.raw.BufferDeviceAddressInfo]) -> u64 = "vk_blood_addr"
+    fn addr_img_ci(@ptr xs: [vk.raw.ImageCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_fence_ci(@ptr xs: [vk.raw.FenceCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_sem_ci(@ptr xs: [vk.raw.SemaphoreCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_pool_ci(@ptr xs: [vk.raw.CommandPoolCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_cb_ai(@ptr xs: [vk.raw.CommandBufferAllocateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_cb_bi(@ptr xs: [vk.raw.CommandBufferBeginInfo]) -> u64 = "vk_blood_addr"
+    fn addr_buf_copy(@ptr xs: [vk.raw.BufferCopy]) -> u64 = "vk_blood_addr"
+    fn addr_submit(@ptr xs: [vk.raw.SubmitInfo]) -> u64 = "vk_blood_addr"
+}
+
+/// Prevents the optimizer/drop pass from releasing a pinned buffer before a C call returns.
+priv fn keep<T>(_v: T) {}
+
+/// Default Vulkan loader library names for the current target OS.
+pub fn default_loader_paths() -> Vec<str> {
+    match std.os.target() {
+        .Linux => ["libvulkan.so.1", "libvulkan.so"]
+        .MacOs => [
+            "@executable_path/libvulkan.1.dylib",
+            "libvulkan.1.dylib",
+            "libvulkan.dylib",
+            "/usr/local/lib/libvulkan.1.dylib",
+        ]
+        .Windows => ["vulkan-1.dll"]
+        .Wasm => []
+    }
+}
+
+struct LiveState {
+    lib: u64
+    global: vk.raw.GlobalTable
+    instances: Map<u64, vk.raw.InstanceTable>
+    devices: Map<u64, vk.raw.DeviceTable>
+    device_inst: Map<u64, u64>
+}
+
+priv fn open_live_state(paths: Vec<str>) -> std.sync.Mutex<LiveState> needs { std.Unsafe, VkShim, vk.raw.VkIndirect } fails { Error } {
+    let lib: u64 = 0u64
+    provide { std.mem.Arena } {
+        for p in paths {
+            let cs = std.ffi.CStr.from_str(p) catch { std.Malformed { .. } => continue }
+            let h = VkShim.dlopen(cs)
+            if h != 0u64 {
+                lib = h
+                break
+            }
+        }
+    }
+    if lib == 0u64 {
+        fail Error.LoaderNotFound
+    }
+    let gipa = VkShim.dlsym(lib, c"vkGetInstanceProcAddr")
+    if gipa == 0u64 {
+        VkShim.dlclose(lib)
+        fail Error.SymbolNotFound { name: "vkGetInstanceProcAddr" }
+    }
+    let global = vk.raw.GlobalTable.load(gipa)
+    std.sync.Mutex.new(LiveState {
+        lib
+        global
+        instances: Map.new()
+        devices: Map.new()
+        device_inst: Map.new()
+    })
+}
+
+priv fn close_live_state(state: std.sync.Mutex<LiveState>) needs { VkShim } {
+    state.with { mut s =>
+        if s.lib != 0u64 {
+            VkShim.dlclose(s.lib)
+            s.lib = 0u64
+        }
+    }
+}
+
+priv fn require_fp(fp: u64, name: str) -> u64 fails { Error } {
+    if fp == 0u64 {
+        fail Error.SymbolNotFound { name: name.clone() }
+    }
+    fp
+}
+
+priv fn get_inst_table(state: std.sync.Mutex<LiveState>, inst_raw: u64) -> vk.raw.InstanceTable fails { Error } {
+    state.with { s =>
+        match s.instances.get_cloned(inst_raw) {
+            .Some(t) => t
+            .None => fail Error.InvalidHandle { kind: "Instance", id: inst_raw }
+        }
+    }
+}
+
+priv fn get_dev_table(state: std.sync.Mutex<LiveState>, dev_raw: u64) -> vk.raw.DeviceTable fails { Error } {
+    state.with { s =>
+        match s.devices.get_cloned(dev_raw) {
+            .Some(t) => t
+            .None => fail Error.InvalidHandle { kind: "Device", id: dev_raw }
+        }
+    }
+}
+
+priv fn pack_c_strings(names: Vec<str>) -> (Vec<Vec<u8>>, Vec<u64>) needs { VkShim } {
+    let storage: Vec<Vec<u8>> = Vec.with_capacity(names.len())
+    let ptrs: Vec<u64> = Vec.with_capacity(names.len())
+    for n in names {
+        let buf = to_nul_bytes(n)
+        let addr = VkShim.addr_u8s(buf)
+        storage.push(move buf)
+        ptrs.push(addr)
+    }
+    (storage, ptrs)
+}
+
+priv fn live_free_cb(state: std.sync.Mutex<LiveState>, dev_raw: u64, pool_raw: u64, cb_raw: u64) needs { std.Unsafe, VkShim, vk.raw.VkIndirect } {
+    let dt_opt = state.with { s => s.devices.get_cloned(dev_raw) }
+    if dt_opt is .Some(dt) {
+        if dt.free_command_buffers != 0u64 {
+            let cb_buf: Vec<u64> = [cb_raw]
+            let cb_ptr = VkShim.addr_u64s(cb_buf)
+            vk.raw.VkIndirect.vk_free_command_buffers(dt.free_command_buffers, dev_raw, pool_raw, 1u32, cb_ptr)
+            keep(cb_buf)
+        }
+    }
+}
+
+/// Live Vulkan layer backed by runtime `dlopen` and generated `vk.raw.VkIndirect` calls.
+/// Zero link-time Vulkan SDK dependency and zero mutable globals.
+pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndirect } fails { Error } {
+    let state: std.sync.Mutex<LiveState> = open_live_state(paths)?
+    defer close_live_state(state)
+
+    fn instance_version() -> u32 fails { Error } {
+        let fp = state.with { s => s.global.enumerate_instance_version }
+        if fp == 0u64 {
+            return vk.raw.make_api_version(0, 1, 0, 0)
+        }
+        let ver_buf: Vec<u32> = Vec.filled(1, 0u32)
+        let ver_mut = ver_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_enumerate_instance_version(fp, VkShim.addr_mut_u32s(mut ver_mut))
+        check_vk_result(rc)?
+        let ver = ver_buf[0]
+        keep(ver_buf)
+        ver
+    }
+
+    fn enumerate_instance_extensions() -> Vec<ExtensionInfo> fails { Error } {
+        let fp = state.with { s => require_fp(s.global.enumerate_instance_extension_properties, "vkEnumerateInstanceExtensionProperties")? }
+        let count_buf: Vec<u32> = Vec.filled(1, 0u32)
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_enumerate_instance_extension_properties(fp, 0u64, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let props_buf: Vec<vk.raw.ExtensionProperties> = Vec.filled(count.to_u64(), vk.raw.ExtensionProperties {})
+        let props_mut = props_buf.view_of_mut()
+        let count_mut2 = count_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_enumerate_instance_extension_properties(fp, 0u64, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_ext_props(mut props_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<ExtensionInfo> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < props_buf.len() {
+                out.push(ExtensionInfo {
+                    name: decode_c_str_256(props_buf[i].extension_name)
+                    spec_version: props_buf[i].spec_version
+                })
+            }
+        }
+        keep(count_buf)
+        keep(props_buf)
+        out
+    }
+
+    fn enumerate_instance_layers() -> Vec<LayerInfo> fails { Error } {
+        let fp = state.with { s => require_fp(s.global.enumerate_instance_layer_properties, "vkEnumerateInstanceLayerProperties")? }
+        let count_buf: Vec<u32> = Vec.filled(1, 0u32)
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_enumerate_instance_layer_properties(fp, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let props_buf: Vec<vk.raw.LayerProperties> = Vec.filled(count.to_u64(), vk.raw.LayerProperties {})
+        let props_mut = props_buf.view_of_mut()
+        let count_mut2 = count_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_enumerate_instance_layer_properties(fp, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_layer_props(mut props_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<LayerInfo> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < props_buf.len() {
+                out.push(LayerInfo {
+                    name: decode_c_str_256(props_buf[i].layer_name)
+                    spec_version: props_buf[i].spec_version
+                    implementation_version: props_buf[i].implementation_version
+                    description: decode_c_str_256(props_buf[i].description)
+                })
+            }
+        }
+        keep(count_buf)
+        keep(props_buf)
+        out
+    }
+
+    fn create_instance(desc: InstanceDesc) -> Instance fails { Error } {
+        let gipa = state.with { s => s.global.get_instance_proc_addr }
+        let fp = state.with { s => require_fp(s.global.create_instance, "vkCreateInstance")? }
+
+        let app_name_buf = to_nul_bytes(desc.app.name)
+        let engine_name_buf = to_nul_bytes(desc.app.engine_name)
+        let app_info_buf: Vec<vk.raw.ApplicationInfo> = [vk.raw.ApplicationInfo {
+            p_application_name: VkShim.addr_u8s(app_name_buf)
+            application_version: desc.app.app_version
+            p_engine_name: VkShim.addr_u8s(engine_name_buf)
+            engine_version: desc.app.engine_version
+            api_version: desc.app.api_version
+        }]
+
+        let packed_layers = pack_c_strings(desc.layers)
+        let layer_storage = packed_layers.0
+        let layer_ptrs = packed_layers.1
+        let layer_ptr_addr = if layer_ptrs.is_empty() { 0u64 } else { VkShim.addr_u64s(layer_ptrs) }
+
+        let packed_exts = pack_c_strings(desc.extensions)
+        let ext_storage = packed_exts.0
+        let ext_ptrs = packed_exts.1
+        let ext_ptr_addr = if ext_ptrs.is_empty() { 0u64 } else { VkShim.addr_u64s(ext_ptrs) }
+
+        let inst_ci_buf: Vec<vk.raw.InstanceCreateInfo> = [vk.raw.InstanceCreateInfo {
+            p_application_info: VkShim.addr_app_info(app_info_buf)
+            enabled_layer_count: layer_ptrs.len().to_u32()
+            pp_enabled_layer_names: layer_ptr_addr
+            enabled_extension_count: ext_ptrs.len().to_u32()
+            pp_enabled_extension_names: ext_ptr_addr
+        }]
+        let out_inst: Vec<u64> = Vec.filled(1, 0u64)
+        let out_inst_mut = out_inst.view_of_mut()
+
+        let rc = vk.raw.VkIndirect.vk_create_instance(fp, VkShim.addr_inst_ci(inst_ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_inst_mut))
+        keep(app_name_buf)
+        keep(engine_name_buf)
+        keep(app_info_buf)
+        keep(layer_storage)
+        keep(layer_ptrs)
+        keep(ext_storage)
+        keep(ext_ptrs)
+        keep(inst_ci_buf)
+        check_vk_result(rc)?
+
+        let inst_raw = out_inst[0]
+        keep(out_inst)
+        let itable = vk.raw.InstanceTable.load(gipa, inst_raw)
+        state.with { mut s =>
+            s.instances.insert(inst_raw, itable)
+        }
+        Instance { raw: inst_raw }
+    }
+
+    fn destroy_instance(move inst: Instance) {
+        let Instance { raw } = move inst
+        let it_opt = state.with { mut s => s.instances.remove(raw) }
+        if it_opt is .Some(it) {
+            if it.destroy_instance != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_instance(it.destroy_instance, raw, 0u64)
+            }
+        }
+    }
+
+    fn enumerate_physical_devices(inst: Instance) -> Vec<PhysicalDevice> fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.enumerate_physical_devices, "vkEnumeratePhysicalDevices")?
+        let count_buf: Vec<u32> = Vec.filled(1, 0u32)
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_enumerate_physical_devices(fp, inst.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let devs_buf: Vec<u64> = Vec.filled(count.to_u64(), 0u64)
+        let count_mut2 = count_buf.view_of_mut()
+        let devs_mut = devs_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_enumerate_physical_devices(fp, inst.raw, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_u64s(mut devs_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<PhysicalDevice> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < devs_buf.len() {
+                out.push(PhysicalDevice { raw: devs_buf[i] })
+            }
+        }
+        keep(count_buf)
+        keep(devs_buf)
+        out
+    }
+
+    fn physical_device_info(inst: Instance, pdev: PhysicalDevice) -> PhysicalDeviceInfo fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_properties, "vkGetPhysicalDeviceProperties")?
+        let props_buf: Vec<vk.raw.PhysicalDeviceProperties> = Vec.filled(1, vk.raw.PhysicalDeviceProperties {})
+        let props_mut = props_buf.view_of_mut()
+        vk.raw.VkIndirect.vk_get_physical_device_properties(fp, pdev.raw, VkShim.addr_mut_pdev_props(mut props_mut))
+        let p = props_buf[0]
+        keep(props_buf)
+        PhysicalDeviceInfo {
+            name: decode_c_str_256(p.device_name)
+            kind: PhysicalDeviceKind.from_raw(p.device_type)
+            api_version: p.api_version
+            driver_version: p.driver_version
+            vendor_id: p.vendor_id
+            device_id: p.device_id
+        }
+    }
+
+    fn queue_family_properties(inst: Instance, pdev: PhysicalDevice) -> Vec<QueueFamilyInfo> fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_queue_family_properties, "vkGetPhysicalDeviceQueueFamilyProperties")?
+        let count_buf: Vec<u32> = Vec.filled(1, 0u32)
+        let count_mut = count_buf.view_of_mut()
+        vk.raw.VkIndirect.vk_get_physical_device_queue_family_properties(fp, pdev.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let props_buf: Vec<vk.raw.QueueFamilyProperties> = Vec.filled(count.to_u64(), vk.raw.QueueFamilyProperties {})
+        let count_mut2 = count_buf.view_of_mut()
+        let props_mut = props_buf.view_of_mut()
+        vk.raw.VkIndirect.vk_get_physical_device_queue_family_properties(fp, pdev.raw, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_queue_props(mut props_mut))
+        let n = count_buf[0].to_u64()
+        let out: Vec<QueueFamilyInfo> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < props_buf.len() {
+                let q = props_buf[i]
+                out.push(QueueFamilyInfo {
+                    index: i.to_u32()
+                    flags: q.queue_flags
+                    queue_count: q.queue_count
+                    timestamp_valid_bits: q.timestamp_valid_bits
+                })
+            }
+        }
+        keep(count_buf)
+        keep(props_buf)
+        out
+    }
+
+    fn memory_properties(inst: Instance, pdev: PhysicalDevice) -> MemoryProperties fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_memory_properties, "vkGetPhysicalDeviceMemoryProperties")?
+        let props_buf: Vec<vk.raw.PhysicalDeviceMemoryProperties> = Vec.filled(1, vk.raw.PhysicalDeviceMemoryProperties {})
+        let props_mut = props_buf.view_of_mut()
+        vk.raw.VkIndirect.vk_get_physical_device_memory_properties(fp, pdev.raw, VkShim.addr_mut_mem_props(mut props_mut))
+        let mp = props_buf[0]
+        keep(props_buf)
+
+        let types: Vec<MemoryTypeInfo> = Vec.with_capacity(mp.memory_type_count.to_u64())
+        for i in 0..mp.memory_type_count.to_u64() {
+            if i < 32 {
+                let mt = mp.memory_types[i]
+                types.push(MemoryTypeInfo {
+                    index: i.to_u32()
+                    property_flags: mt.property_flags
+                    heap_index: mt.heap_index
+                })
+            }
+        }
+        let heaps: Vec<MemoryHeapInfo> = Vec.with_capacity(mp.memory_heap_count.to_u64())
+        for i in 0..mp.memory_heap_count.to_u64() {
+            if i < 16 {
+                let mh = mp.memory_heaps[i]
+                heaps.push(MemoryHeapInfo {
+                    index: i.to_u32()
+                    size: mh.size
+                    flags: mh.flags
+                })
+            }
+        }
+        MemoryProperties { types, heaps }
+    }
+
+    fn device_extensions(inst: Instance, pdev: PhysicalDevice) -> Vec<ExtensionInfo> fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.enumerate_device_extension_properties, "vkEnumerateDeviceExtensionProperties")?
+        let count_buf: Vec<u32> = Vec.filled(1, 0u32)
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_enumerate_device_extension_properties(fp, pdev.raw, 0u64, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let props_buf: Vec<vk.raw.ExtensionProperties> = Vec.filled(count.to_u64(), vk.raw.ExtensionProperties {})
+        let count_mut2 = count_buf.view_of_mut()
+        let props_mut = props_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_enumerate_device_extension_properties(fp, pdev.raw, 0u64, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_ext_props(mut props_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<ExtensionInfo> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < props_buf.len() {
+                out.push(ExtensionInfo {
+                    name: decode_c_str_256(props_buf[i].extension_name)
+                    spec_version: props_buf[i].spec_version
+                })
+            }
+        }
+        keep(count_buf)
+        keep(props_buf)
+        out
+    }
+
+    fn create_device(inst: Instance, pdev: PhysicalDevice, desc: DeviceDesc) -> Device fails { Error } {
+        if desc.queues.is_empty() {
+            fail Error.Validation { message: "DeviceDesc.queues must not be empty" }
+        }
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.create_device, "vkCreateDevice")?
+
+        let prio_bufs: Vec<Vec<f32>> = Vec.with_capacity(desc.queues.len())
+        let qcis: Vec<vk.raw.DeviceQueueCreateInfo> = Vec.with_capacity(desc.queues.len())
+        for qr in desc.queues {
+            if qr.priorities.is_empty() {
+                fail Error.Validation { message: "QueueRequest.priorities must not be empty" }
+            }
+            let pbuf = qr.priorities.clone()
+            let paddr = VkShim.addr_f32s(pbuf)
+            qcis.push(vk.raw.DeviceQueueCreateInfo {
+                queue_family_index: qr.family_index
+                queue_count: pbuf.len().to_u32()
+                p_queue_priorities: paddr
+            })
+            prio_bufs.push(move pbuf)
+        }
+
+        let packed_exts = pack_c_strings(desc.extensions)
+        let ext_storage = packed_exts.0
+        let ext_ptrs = packed_exts.1
+        let ext_ptr_addr = if ext_ptrs.is_empty() { 0u64 } else { VkShim.addr_u64s(ext_ptrs) }
+
+        let dev_ci_buf: Vec<vk.raw.DeviceCreateInfo> = [vk.raw.DeviceCreateInfo {
+            queue_create_info_count: qcis.len().to_u32()
+            p_queue_create_infos: VkShim.addr_queue_ci(qcis)
+            enabled_extension_count: ext_ptrs.len().to_u32()
+            pp_enabled_extension_names: ext_ptr_addr
+        }]
+        let out_dev: Vec<u64> = Vec.filled(1, 0u64)
+        let out_dev_mut = out_dev.view_of_mut()
+
+        let rc = vk.raw.VkIndirect.vk_create_device(fp, pdev.raw, VkShim.addr_dev_ci(dev_ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_dev_mut))
+        keep(prio_bufs)
+        keep(qcis)
+        keep(ext_storage)
+        keep(ext_ptrs)
+        keep(dev_ci_buf)
+        check_vk_result(rc)?
+
+        let dev_raw = out_dev[0]
+        keep(out_dev)
+        let dtable = if it.get_device_proc_addr != 0u64 {
+            vk.raw.DeviceTable.load(it.get_device_proc_addr, dev_raw, it)
+        } else {
+            vk.raw.DeviceTable.load(0u64, dev_raw, it)
+        }
+        state.with { mut s =>
+            s.devices.insert(dev_raw, dtable)
+            s.device_inst.insert(dev_raw, inst.raw)
+        }
+        Device { raw: dev_raw }
+    }
+
+    fn destroy_device(move dev: Device) {
+        let Device { raw } = move dev
+        let dt_opt = state.with { mut s =>
+            let _ = s.device_inst.remove(raw)
+            s.devices.remove(raw)
+        }
+        if dt_opt is .Some(dt) {
+            if dt.destroy_device != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_device(dt.destroy_device, raw, 0u64)
+            }
+        }
+    }
+
+    fn get_device_queue(dev: Device, family_index: u32, queue_index: u32) -> Queue fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.get_device_queue, "vkGetDeviceQueue")?
+        let out_q: Vec<u64> = Vec.filled(1, 0u64)
+        let out_q_mut = out_q.view_of_mut()
+        vk.raw.VkIndirect.vk_get_device_queue(fp, dev.raw, family_index, queue_index, VkShim.addr_mut_u64s(mut out_q_mut))
+        let q_raw = out_q[0]
+        keep(out_q)
+        Queue { raw: q_raw }
+    }
+
+    fn device_wait_idle(dev: Device) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.device_wait_idle, "vkDeviceWaitIdle")?
+        check_vk_result(vk.raw.VkIndirect.vk_device_wait_idle(fp, dev.raw))?
+    }
+
+    fn queue_wait_idle(dev: Device, queue: Queue) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.queue_wait_idle, "vkQueueWaitIdle")?
+        check_vk_result(vk.raw.VkIndirect.vk_queue_wait_idle(fp, queue.raw))?
+    }
+
+    fn create_buffer(dev: Device, desc: BufferDesc) -> Buffer fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_buffer, "vkCreateBuffer")?
+        let ci_buf: Vec<vk.raw.BufferCreateInfo> = [vk.raw.BufferCreateInfo {
+            size: desc.size
+            usage: desc.usage
+            sharing_mode: desc.sharing_mode
+        }]
+        let out_buf: Vec<u64> = Vec.filled(1, 0u64)
+        let out_buf_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_buffer(fp, dev.raw, VkShim.addr_buf_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_buf_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let b_raw = out_buf[0]
+        keep(out_buf)
+        Buffer { raw: b_raw }
+    }
+
+    fn destroy_buffer(dev: Device, move buf: Buffer) {
+        let Buffer { raw } = move buf
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.destroy_buffer != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_buffer(dt.destroy_buffer, dev.raw, raw, 0u64)
+            }
+        }
+    }
+
+    fn buffer_memory_requirements(dev: Device, buf: Buffer) -> MemoryRequirements fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.get_buffer_memory_requirements, "vkGetBufferMemoryRequirements")?
+        let req_buf: Vec<vk.raw.MemoryRequirements> = Vec.filled(1, vk.raw.MemoryRequirements {})
+        let req_mut = req_buf.view_of_mut()
+        vk.raw.VkIndirect.vk_get_buffer_memory_requirements(fp, dev.raw, buf.raw, VkShim.addr_mut_mem_reqs(mut req_mut))
+        let req = req_buf[0]
+        keep(req_buf)
+        MemoryRequirements {
+            size: req.size
+            alignment: req.alignment
+            memory_type_bits: req.memory_type_bits
+        }
+    }
+
+    fn allocate_memory(dev: Device, desc: MemoryAllocDesc) -> DeviceMemory fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.allocate_memory, "vkAllocateMemory")?
+        let flags_buf: Vec<vk.raw.MemoryAllocateFlagsInfo> = []
+        let p_next: u64 = 0u64
+        if !desc.flags.is_empty() {
+            flags_buf.push(vk.raw.MemoryAllocateFlagsInfo { flags: desc.flags })
+            p_next = VkShim.addr_mem_flags_info(flags_buf)
+        }
+        let ai_buf: Vec<vk.raw.MemoryAllocateInfo> = [vk.raw.MemoryAllocateInfo {
+            p_next
+            allocation_size: desc.size
+            memory_type_index: desc.memory_type_index
+        }]
+        let out_mem: Vec<u64> = Vec.filled(1, 0u64)
+        let out_mem_mut = out_mem.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_allocate_memory(fp, dev.raw, VkShim.addr_mem_ai(ai_buf), 0u64, VkShim.addr_mut_u64s(mut out_mem_mut))
+        keep(flags_buf)
+        keep(ai_buf)
+        check_vk_result(rc)?
+        let m_raw = out_mem[0]
+        keep(out_mem)
+        DeviceMemory { raw: m_raw }
+    }
+
+    fn free_memory(dev: Device, move mem: DeviceMemory) {
+        let DeviceMemory { raw } = move mem
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.free_memory != 0u64 {
+                vk.raw.VkIndirect.vk_free_memory(dt.free_memory, dev.raw, raw, 0u64)
+            }
+        }
+    }
+
+    fn bind_buffer_memory(dev: Device, buf: Buffer, mem: DeviceMemory, offset: u64) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.bind_buffer_memory, "vkBindBufferMemory")?
+        check_vk_result(vk.raw.VkIndirect.vk_bind_buffer_memory(fp, dev.raw, buf.raw, mem.raw, offset))?
+    }
+
+    fn map_memory(dev: Device, mem: DeviceMemory, offset: u64, size: u64) -> MappedPtr fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let map_fp = require_fp(dt.map_memory, "vkMapMemory")?
+        let pp_data: Vec<u64> = Vec.filled(1, 0u64)
+        let pp_mut = pp_data.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_map_memory(map_fp, dev.raw, mem.raw, offset, size, 0u32, VkShim.addr_mut_u64s(mut pp_mut))
+        check_vk_result(rc)?
+        let mapped_addr = pp_data[0]
+        keep(pp_data)
+        if mapped_addr == 0u64 {
+            fail Error.Validation { message: "vkMapMemory returned NULL" }
+        }
+        MappedPtr { raw: mapped_addr }
+    }
+
+    fn unmap_memory(dev: Device, mem: DeviceMemory) {
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.unmap_memory != 0u64 {
+                vk.raw.VkIndirect.vk_unmap_memory(dt.unmap_memory, dev.raw, mem.raw)
+            }
+        }
+    }
+
+    fn write_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
+        if data.len() == 0u64 { return }
+        if ptr.raw == 0u64 {
+            fail Error.Validation { message: "write_mapped_ptr called with null MappedPtr" }
+        }
+        let _dt = get_dev_table(state, dev.raw)?
+        let _mem_raw = mem.raw
+        let src_addr = VkShim.addr_u8s(data)
+        VkShim.memcpy(ptr.raw + offset, src_addr, data.len())
+        keep(data)
+    }
+
+    fn read_mapped_ptr(dev: Device, ptr: MappedPtr, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
+        if len == 0u64 { return [] }
+        if ptr.raw == 0u64 {
+            fail Error.Validation { message: "read_mapped_ptr called with null MappedPtr" }
+        }
+        let _dt = get_dev_table(state, dev.raw)?
+        let _mem_raw = mem.raw
+        let out: Vec<u8> = Vec.filled(len, 0u8)
+        let out_mut = out.view_of_mut()
+        let dst_addr = VkShim.addr_mut_u8s(mut out_mut)
+        VkShim.memcpy(dst_addr, ptr.raw + offset, len)
+        out
+    }
+
+    fn buffer_device_address(dev: Device, buf: Buffer) -> u64 fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.get_buffer_device_address, "vkGetBufferDeviceAddress")?
+        let info_buf: Vec<vk.raw.BufferDeviceAddressInfo> = [vk.raw.BufferDeviceAddressInfo {
+            buffer: vk.raw.RawBuffer { raw: buf.raw }
+        }]
+        let addr = vk.raw.VkIndirect.vk_get_buffer_device_address(fp, dev.raw, VkShim.addr_bda_info(info_buf))
+        keep(info_buf)
+        addr
+    }
+
+    fn create_image(dev: Device, desc: ImageDesc) -> Image fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_image, "vkCreateImage")?
+        let ci_buf: Vec<vk.raw.ImageCreateInfo> = [vk.raw.ImageCreateInfo {
+            image_type: desc.image_type
+            format: desc.format
+            extent: vk.raw.Extent3D { width: desc.width, height: desc.height, depth: desc.depth }
+            mip_levels: desc.mip_levels
+            array_layers: desc.array_layers
+            samples: desc.samples
+            tiling: desc.tiling
+            usage: desc.usage
+            sharing_mode: desc.sharing_mode
+            initial_layout: vk.raw.IMAGE_LAYOUT_UNDEFINED
+        }]
+        let out_img: Vec<u64> = Vec.filled(1, 0u64)
+        let out_img_mut = out_img.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_image(fp, dev.raw, VkShim.addr_img_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_img_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let img_raw = out_img[0]
+        keep(out_img)
+        Image { raw: img_raw }
+    }
+
+    fn destroy_image(dev: Device, move img: Image) {
+        let Image { raw } = move img
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.destroy_image != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_image(dt.destroy_image, dev.raw, raw, 0u64)
+            }
+        }
+    }
+
+    fn image_memory_requirements(dev: Device, img: Image) -> MemoryRequirements fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.get_image_memory_requirements, "vkGetImageMemoryRequirements")?
+        let req_buf: Vec<vk.raw.MemoryRequirements> = Vec.filled(1, vk.raw.MemoryRequirements {})
+        let req_mut = req_buf.view_of_mut()
+        vk.raw.VkIndirect.vk_get_image_memory_requirements(fp, dev.raw, img.raw, VkShim.addr_mut_mem_reqs(mut req_mut))
+        let req = req_buf[0]
+        keep(req_buf)
+        MemoryRequirements {
+            size: req.size
+            alignment: req.alignment
+            memory_type_bits: req.memory_type_bits
+        }
+    }
+
+    fn bind_image_memory(dev: Device, img: Image, mem: DeviceMemory, offset: u64) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.bind_image_memory, "vkBindImageMemory")?
+        check_vk_result(vk.raw.VkIndirect.vk_bind_image_memory(fp, dev.raw, img.raw, mem.raw, offset))?
+    }
+
+    fn write_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
+        if data.len() == 0 { return }
+        let dt = get_dev_table(state, dev.raw)?
+        let map_fp = require_fp(dt.map_memory, "vkMapMemory")?
+        let unmap_fp = require_fp(dt.unmap_memory, "vkUnmapMemory")?
+        let pp_data: Vec<u64> = Vec.filled(1, 0u64)
+        let pp_mut = pp_data.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_map_memory(map_fp, dev.raw, mem.raw, offset, data.len(), 0u32, VkShim.addr_mut_u64s(mut pp_mut))
+        check_vk_result(rc)?
+        let mapped_addr = pp_data[0]
+        keep(pp_data)
+        if mapped_addr == 0u64 {
+            vk.raw.VkIndirect.vk_unmap_memory(unmap_fp, dev.raw, mem.raw)
+            fail Error.Validation { message: "vkMapMemory returned NULL" }
+        }
+        let src_addr = VkShim.addr_u8s(data)
+        VkShim.memcpy(mapped_addr, src_addr, data.len())
+        keep(data)
+        vk.raw.VkIndirect.vk_unmap_memory(unmap_fp, dev.raw, mem.raw)
+    }
+
+    fn read_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
+        if len == 0 { return [] }
+        let dt = get_dev_table(state, dev.raw)?
+        let map_fp = require_fp(dt.map_memory, "vkMapMemory")?
+        let unmap_fp = require_fp(dt.unmap_memory, "vkUnmapMemory")?
+        let pp_data: Vec<u64> = Vec.filled(1, 0u64)
+        let pp_mut = pp_data.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_map_memory(map_fp, dev.raw, mem.raw, offset, len, 0u32, VkShim.addr_mut_u64s(mut pp_mut))
+        check_vk_result(rc)?
+        let mapped_addr = pp_data[0]
+        keep(pp_data)
+        if mapped_addr == 0u64 {
+            vk.raw.VkIndirect.vk_unmap_memory(unmap_fp, dev.raw, mem.raw)
+            fail Error.Validation { message: "vkMapMemory returned NULL" }
+        }
+        let out: Vec<u8> = Vec.filled(len, 0u8)
+        let out_mut = out.view_of_mut()
+        let dst_addr = VkShim.addr_mut_u8s(mut out_mut)
+        VkShim.memcpy(dst_addr, mapped_addr, len)
+        vk.raw.VkIndirect.vk_unmap_memory(unmap_fp, dev.raw, mem.raw)
+        out
+    }
+
+    fn create_fence(dev: Device, desc: FenceDesc) -> Fence fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_fence, "vkCreateFence")?
+        let flags = if desc.signaled { vk.raw.FENCE_CREATE_SIGNALED_BIT } else { vk.raw.FenceCreateFlags.empty() }
+        let ci_buf: Vec<vk.raw.FenceCreateInfo> = [vk.raw.FenceCreateInfo { flags }]
+        let out_f: Vec<u64> = Vec.filled(1, 0u64)
+        let out_f_mut = out_f.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_fence(fp, dev.raw, VkShim.addr_fence_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_f_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let f_raw = out_f[0]
+        keep(out_f)
+        Fence { raw: f_raw }
+    }
+
+    fn destroy_fence(dev: Device, move fence: Fence) {
+        let Fence { raw } = move fence
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.destroy_fence != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_fence(dt.destroy_fence, dev.raw, raw, 0u64)
+            }
+        }
+    }
+
+    fn wait_for_fence(dev: Device, fence: Fence, timeout_ns: u64) -> bool fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.wait_for_fences, "vkWaitForFences")?
+        let f_buf: Vec<u64> = [fence.raw]
+        let rc = vk.raw.VkIndirect.vk_wait_for_fences(fp, dev.raw, 1u32, VkShim.addr_u64s(f_buf), 1u32, timeout_ns)
+        keep(f_buf)
+        if rc == vk.raw.TIMEOUT.raw {
+            false
+        } else {
+            check_vk_result(rc)?
+            true
+        }
+    }
+
+    fn reset_fence(dev: Device, fence: Fence) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.reset_fences, "vkResetFences")?
+        let f_buf: Vec<u64> = [fence.raw]
+        let rc = vk.raw.VkIndirect.vk_reset_fences(fp, dev.raw, 1u32, VkShim.addr_u64s(f_buf))
+        keep(f_buf)
+        check_vk_result(rc)?
+    }
+
+    fn fence_is_signaled(dev: Device, fence: Fence) -> bool fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.get_fence_status, "vkGetFenceStatus")?
+        let rc = vk.raw.VkIndirect.vk_get_fence_status(fp, dev.raw, fence.raw)
+        if rc == vk.raw.SUCCESS.raw {
+            true
+        } else if rc == vk.raw.NOT_READY.raw {
+            false
+        } else {
+            check_vk_result(rc)?
+            false
+        }
+    }
+
+    fn create_semaphore(dev: Device) -> Semaphore fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_semaphore, "vkCreateSemaphore")?
+        let ci_buf: Vec<vk.raw.SemaphoreCreateInfo> = [vk.raw.SemaphoreCreateInfo {}]
+        let out_s: Vec<u64> = Vec.filled(1, 0u64)
+        let out_s_mut = out_s.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_semaphore(fp, dev.raw, VkShim.addr_sem_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_s_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let s_raw = out_s[0]
+        keep(out_s)
+        Semaphore { raw: s_raw }
+    }
+
+    fn destroy_semaphore(dev: Device, move sem: Semaphore) {
+        let Semaphore { raw } = move sem
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.destroy_semaphore != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_semaphore(dt.destroy_semaphore, dev.raw, raw, 0u64)
+            }
+        }
+    }
+
+    fn create_command_pool(dev: Device, desc: CommandPoolDesc) -> CommandPool fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_command_pool, "vkCreateCommandPool")?
+        let ci_buf: Vec<vk.raw.CommandPoolCreateInfo> = [vk.raw.CommandPoolCreateInfo {
+            flags: desc.flags
+            queue_family_index: desc.queue_family_index
+        }]
+        let out_p: Vec<u64> = Vec.filled(1, 0u64)
+        let out_p_mut = out_p.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_command_pool(fp, dev.raw, VkShim.addr_pool_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_p_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let p_raw = out_p[0]
+        keep(out_p)
+        CommandPool { raw: p_raw }
+    }
+
+    fn destroy_command_pool(dev: Device, move pool: CommandPool) {
+        let CommandPool { raw } = move pool
+        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
+        if dt_opt is .Some(dt) {
+            if dt.destroy_command_pool != 0u64 {
+                vk.raw.VkIndirect.vk_destroy_command_pool(dt.destroy_command_pool, dev.raw, raw, 0u64)
+            }
+        }
+    }
+
+    fn allocate_command_buffer(dev: Device, pool: CommandPool) -> CommandBuffer fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.allocate_command_buffers, "vkAllocateCommandBuffers")?
+        let ai_buf: Vec<vk.raw.CommandBufferAllocateInfo> = [vk.raw.CommandBufferAllocateInfo {
+            command_pool: vk.raw.RawCommandPool { raw: pool.raw }
+            level: vk.raw.COMMAND_BUFFER_LEVEL_PRIMARY
+            command_buffer_count: 1u32
+        }]
+        let out_cb: Vec<u64> = Vec.filled(1, 0u64)
+        let out_cb_mut = out_cb.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_allocate_command_buffers(fp, dev.raw, VkShim.addr_cb_ai(ai_buf), VkShim.addr_mut_u64s(mut out_cb_mut))
+        keep(ai_buf)
+        check_vk_result(rc)?
+        let cb_raw = out_cb[0]
+        keep(out_cb)
+        CommandBuffer { raw: cb_raw, pool_raw: pool.raw }
+    }
+
+    fn free_command_buffer(dev: Device, pool: CommandPool, move cmd: CommandBuffer) {
+        let CommandBuffer { raw, pool_raw: _ } = move cmd
+        live_free_cb(state, dev.raw, pool.raw, raw)
+    }
+
+    fn begin_command_buffer(dev: Device, move cmd: CommandBuffer, one_time_submit: bool) -> RecordingCommandBuffer fails { Error } {
+        let CommandBuffer { raw, pool_raw } = move cmd
+        let dt = try {
+            get_dev_table(state, dev.raw)?
+        } catch {
+            e => {
+                live_free_cb(state, dev.raw, pool_raw, raw)
+                fail e
+            }
+        }
+        let fp = try {
+            require_fp(dt.begin_command_buffer, "vkBeginCommandBuffer")?
+        } catch {
+            e => {
+                live_free_cb(state, dev.raw, pool_raw, raw)
+                fail e
+            }
+        }
+        let flags = if one_time_submit {
+            vk.raw.COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+        } else {
+            vk.raw.CommandBufferUsageFlags.empty()
+        }
+        let bi_buf: Vec<vk.raw.CommandBufferBeginInfo> = [vk.raw.CommandBufferBeginInfo { flags }]
+        let rc = vk.raw.VkIndirect.vk_begin_command_buffer(fp, raw, VkShim.addr_cb_bi(bi_buf))
+        keep(bi_buf)
+        if rc < 0i32 {
+            live_free_cb(state, dev.raw, pool_raw, raw)
+            fail Error.Driver { code: vk.raw.VkError.from_code(rc) }
+        }
+        RecordingCommandBuffer { raw, pool_raw }
+    }
+
+    fn cmd_copy_buffer(dev: Device, mut rec: RecordingCommandBuffer, src: Buffer, dst: Buffer, src_offset: u64, dst_offset: u64, size: u64) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_copy_buffer, "vkCmdCopyBuffer")?
+        let region_buf: Vec<vk.raw.BufferCopy> = [vk.raw.BufferCopy { src_offset, dst_offset, size }]
+        vk.raw.VkIndirect.vk_cmd_copy_buffer(fp, rec.raw, src.raw, dst.raw, 1u32, VkShim.addr_buf_copy(region_buf))
+        keep(region_buf)
+    }
+
+    fn end_command_buffer(dev: Device, move rec: RecordingCommandBuffer) -> ExecutableCommandBuffer fails { Error } {
+        let RecordingCommandBuffer { raw, pool_raw } = move rec
+        let dt = try {
+            get_dev_table(state, dev.raw)?
+        } catch {
+            e => {
+                live_free_cb(state, dev.raw, pool_raw, raw)
+                fail e
+            }
+        }
+        let fp = try {
+            require_fp(dt.end_command_buffer, "vkEndCommandBuffer")?
+        } catch {
+            e => {
+                live_free_cb(state, dev.raw, pool_raw, raw)
+                fail e
+            }
+        }
+        let rc = vk.raw.VkIndirect.vk_end_command_buffer(fp, raw)
+        if rc < 0i32 {
+            live_free_cb(state, dev.raw, pool_raw, raw)
+            fail Error.Driver { code: vk.raw.VkError.from_code(rc) }
+        }
+        ExecutableCommandBuffer { raw, pool_raw }
+    }
+
+    fn reset_command_buffer(dev: Device, move exec: ExecutableCommandBuffer) -> CommandBuffer fails { Error } {
+        let ExecutableCommandBuffer { raw, pool_raw } = move exec
+        let dt = try {
+            get_dev_table(state, dev.raw)?
+        } catch {
+            e => {
+                live_free_cb(state, dev.raw, pool_raw, raw)
+                fail e
+            }
+        }
+        let fp = try {
+            require_fp(dt.reset_command_buffer, "vkResetCommandBuffer")?
+        } catch {
+            e => {
+                live_free_cb(state, dev.raw, pool_raw, raw)
+                fail e
+            }
+        }
+        let rc = vk.raw.VkIndirect.vk_reset_command_buffer(fp, raw, 0u32)
+        if rc < 0i32 {
+            live_free_cb(state, dev.raw, pool_raw, raw)
+            fail Error.Driver { code: vk.raw.VkError.from_code(rc) }
+        }
+        CommandBuffer { raw, pool_raw }
+    }
+
+    fn queue_submit_one(dev: Device, queue: Queue, exec: ExecutableCommandBuffer, fence: Option<view Fence>) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.queue_submit, "vkQueueSubmit")?
+        let cb_buf: Vec<u64> = [exec.raw]
+        let submit_buf: Vec<vk.raw.SubmitInfo> = [vk.raw.SubmitInfo {
+            command_buffer_count: 1u32
+            p_command_buffers: VkShim.addr_u64s(cb_buf)
+        }]
+        let fence_raw = match fence {
+            .Some(f) => f.raw
+            .None => 0u64
+        }
+        let rc = vk.raw.VkIndirect.vk_queue_submit(fp, queue.raw, 1u32, VkShim.addr_submit(submit_buf), fence_raw)
+        keep(cb_buf)
+        keep(submit_buf)
+        check_vk_result(rc)?
+    }
+}

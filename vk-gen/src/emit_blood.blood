@@ -1,0 +1,942 @@
+namespace vk_gen
+
+pub struct GeneratedFiles {
+    pub enums_blood: str
+    pub types_blood: str
+    pub commands_blood: str
+}
+
+priv fn is_upper(c: u8) -> bool {
+    c >= 'A' && c <= 'Z'
+}
+
+priv fn is_lower(c: u8) -> bool {
+    c >= 'a' && c <= 'z'
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn to_lower_byte(c: u8) -> u8 {
+    if is_upper(c) { c + 32 } else { c }
+}
+
+priv fn to_upper_byte(c: u8) -> u8 {
+    if is_lower(c) { c - 32 } else { c }
+}
+
+/// Converts CamelCase / mixed Vulkan field or function names into `snake_case`.
+/// Handles acronyms (`pipelineCacheUUID` -> `pipeline_cache_uuid`,
+/// `maxImageDimension1D` -> `max_image_dimension_1d`).
+pub fn to_snake_case(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len() + 8)
+    for i in 0..b.len() {
+        let ch = b[i]
+        if ch == '_' {
+            if out.len() > 0 && out.view_of()[out.len() - 1] != '_' {
+                out.push_byte('_')
+            }
+            continue
+        }
+        if is_upper(ch) {
+            if i > 0 {
+                let prev = b[i - 1]
+                let next_is_lower = (i + 1 < b.len()) && is_lower(b[i + 1])
+                if is_lower(prev) || is_digit(prev) || (is_upper(prev) && next_is_lower) {
+                    if out.len() > 0 && out.view_of()[out.len() - 1] != '_' {
+                        out.push_byte('_')
+                    }
+                }
+            }
+            out.push_byte(to_lower_byte(ch))
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    let raw = (out.to_str() ?? s.clone())
+    sanitize_ident(raw)
+}
+
+/// Converts `UPPER_SNAKE_CASE` into `UpperCamelCase`.
+pub fn upper_snake_to_camel(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let cap_next = true
+    for i in 0..b.len() {
+        let ch = b[i]
+        if ch == '_' {
+            cap_next = true
+        } else if cap_next {
+            out.push_byte(to_upper_byte(ch))
+            cap_next = false
+        } else {
+            out.push_byte(to_lower_byte(ch))
+        }
+    }
+    let res = (out.to_str() ?? s.clone())
+    if res.is_empty() { "Value" } else { res }
+}
+
+/// Renames Blood keywords and reserved names when used as field/parameter/fn names.
+pub fn sanitize_ident(name: str) -> str {
+    match name {
+        "type" | "match" | "in" | "loop" | "move" | "mut" | "from" | "test"
+        | "region" | "scope" | "layer" | "default" | "module" | "fn" | "ref"
+        | "where" | "is" | "as" | "self" | "try" | "catch" | "fail" | "all"
+        | "race" | "fork" | "view" | "linear" | "service" | "needs" | "fails"
+        | "provide" | "extern" | "enum" | "struct" | "union" | "trait" | "impl"
+        | "const" | "let" | "for" | "while" | "if" | "else" | "return" | "break"
+        | "continue" | "defer" | "errdefer" | "pub" | "priv" | "namespace"
+        | "recur" | "requires" | "ensures" | "true" | "false" | "with"
+        | "assert" | "dbg" => "vk_$name"
+        _ => name
+    }
+}
+
+priv fn strip_prefix(s: str, prefix: str) -> str {
+    if s.starts_with(prefix) && s.len() > prefix.len() {
+        s[prefix.len()..].clone()
+    } else {
+        s.clone()
+    }
+}
+
+priv fn strip_vk_type_prefix(name: str) -> str {
+    if name.starts_with("Vk") && name.len() > 2 {
+        name[2..].clone()
+    } else {
+        name.clone()
+    }
+}
+
+/// Maps `VkAccessFlagBits` -> `AccessFlags`, `VkAccessFlagBits2KHR` -> `AccessFlags2KHR`.
+priv fn flag_bits_to_flags_name(vk_name: str) -> str {
+    let base = strip_vk_type_prefix(vk_name)
+    base.replace("FlagBits", "Flags")
+}
+
+/// Translates C constant literal expressions from `API Constants`.
+priv fn translate_c_const(raw: str) -> Option<(str, str)> {
+    let v = raw.trim()
+    match v {
+        "(~0U)" => .Some(("u32", "0xFFFF_FFFFu32"))
+        "(~1U)" => .Some(("u32", "0xFFFF_FFFEu32"))
+        "(~2U)" => .Some(("u32", "0xFFFF_FFFDu32"))
+        "(~0ULL)" => .Some(("u64", "0xFFFF_FFFF_FFFF_FFFFu64"))
+        "(~1ULL)" => .Some(("u64", "0xFFFF_FFFF_FFFF_FFFEu64"))
+        _ => {
+            if v.ends_with("F") || v.ends_with("f") {
+                let num = v[..v.len() - 1]
+                .Some(("f32", num.clone()))
+            } else if v.ends_with("ULL") || v.ends_with("ull") {
+                let num = v[..v.len() - 3]
+                .Some(("u64", "${num}u64"))
+            } else if v.ends_with("UL") || v.ends_with("ul") {
+                let num = v[..v.len() - 2]
+                .Some(("u64", "${num}u64"))
+            } else if v.ends_with("U") || v.ends_with("u") {
+                let num = v[..v.len() - 1]
+                .Some(("u32", "${num}u32"))
+            } else if v.starts_with("0x") || v.starts_with("0X") || is_all_digits(v) {
+                .Some(("u32", "${v}u32"))
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    let b: [u8] = s
+    if b.len() == 0 { return false }
+    for i in 0..b.len() {
+        if !is_digit(b[i]) { return false }
+    }
+    true
+}
+
+priv fn is_int_literal(s: str) -> bool {
+    let v = s.trim()
+    if v.is_empty() { return false }
+    let start: u64 = if v.starts_with("-") { 1 } else { 0 }
+    if start >= v.len() { return false }
+    let rest = v[start..]
+    if rest.starts_with("0x") || rest.starts_with("0X") {
+        rest.len() > 2
+    } else {
+        is_all_digits(rest)
+    }
+}
+
+priv fn parse_dim_list(array_len: str, const_vals: Map<str, u64>) -> Vec<str> {
+    let dims: Vec<str> = []
+    if array_len.is_empty() { return dims }
+    if !array_len.starts_with("[") {
+        if const_vals.get_view(array_len) is .Some(n) {
+            dims.push("$n")
+        } else {
+            dims.push(array_len.clone())
+        }
+        return dims
+    }
+    let b: [u8] = array_len
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '[' {
+            let start = i + 1
+            let j = start
+            while j < b.len() && b[j] != ']' { j += 1 }
+            if j > start && j < b.len() {
+                let raw_dim = array_len[start..j].clone()
+                if const_vals.get_view(raw_dim) is .Some(n) {
+                    dims.push("$n")
+                } else {
+                    dims.push(raw_dim)
+                }
+            }
+            i = j + 1
+        } else {
+            i += 1
+        }
+    }
+    dims
+}
+
+priv fn primitive_blood_type(c_type: str) -> Option<str> {
+    match c_type {
+        "void" => .Some("()")
+        "char" | "uint8_t" => .Some("u8")
+        "int8_t" => .Some("i8")
+        "uint16_t" => .Some("u16")
+        "int16_t" => .Some("i16")
+        "uint32_t" => .Some("u32")
+        "int32_t" | "int" => .Some("i32")
+        "uint64_t" => .Some("u64")
+        "int64_t" => .Some("i64")
+        "float" => .Some("f32")
+        "double" => .Some("f64")
+        "size_t" | "uintptr_t" => .Some("u64")
+        "ssize_t" | "intptr_t" => .Some("i64")
+        _ => .None
+    }
+}
+
+priv fn primitive_default(bt: str) -> str {
+    match bt {
+        "u8" => "0u8"
+        "i8" => "0i8"
+        "u16" => "0u16"
+        "i16" => "0i16"
+        "u32" => "0u32"
+        "i32" => "0i32"
+        "u64" => "0u64"
+        "i64" => "0i64"
+        "f32" => "0.0"
+        "f64" => "0.0"
+        _ => "$bt {}"
+    }
+}
+
+priv fn primitive_size_align(bt: str) -> (u64, u64) {
+    match bt {
+        "u8" | "i8" => (1, 1)
+        "u16" | "i16" => (2, 2)
+        "u32" | "i32" | "f32" => (4, 4)
+        "u64" | "i64" | "f64" => (8, 8)
+        _ => (8, 8)
+    }
+}
+
+priv fn align_up(offset: u64, align: u64) -> u64 {
+    if align <= 1 { return offset }
+    let rem = offset % align
+    if rem == 0 { offset } else { offset + (align - rem) }
+}
+
+priv fn dispatch_level(cmd: CommandDef) -> str {
+    if cmd.name == "vkGetDeviceProcAddr" { return "instance" }
+    if cmd.name == "vkGetInstanceProcAddr" { return "global" }
+    if cmd.params.len() == 0 { return "global" }
+    let first = cmd.params[0].c_type.clone()
+    if first == "VkInstance" || first == "VkPhysicalDevice" {
+        "instance"
+    } else if first == "VkDevice" || first == "VkQueue" || first == "VkCommandBuffer" {
+        "device"
+    } else {
+        "global"
+    }
+}
+
+priv fn is_handle(handles: Map<str, bool>, c_type: str) -> bool {
+    handles.contains(c_type)
+}
+
+priv fn resolve_type_info(
+    c_type: str,
+    enums: Map<str, str>,
+    flag_widths: Map<str, u32>,
+    handles: Map<str, bool>,
+    basetypes: Map<str, str>,
+    func_ptrs: Map<str, bool>,
+    structs: Map<str, bool>,
+) -> (str, str) {
+    if primitive_blood_type(c_type) is .Some(pt) {
+        return (pt.clone(), primitive_default(pt))
+    }
+    if is_handle(handles, c_type) {
+        let name = "Raw${strip_vk_type_prefix(c_type)}"
+        return (name.clone(), "$name { raw: 0u64 }")
+    }
+    if enums.get_view(c_type) is .Some(en) {
+        let name = en.to_owned()
+        if flag_widths.get_view(name) is .Some(bw) {
+            let zero = if bw == 64 { "0u64" } else { "0u32" }
+            return (name.clone(), "$name { raw: $zero }")
+        }
+        return (name.clone(), "$name { raw: 0i32 }")
+    }
+    if flag_widths.get_view(strip_vk_type_prefix(c_type)) is .Some(bw) {
+        let name = strip_vk_type_prefix(c_type)
+        let zero = if bw == 64 { "0u64" } else { "0u32" }
+        return (name.clone(), "$name { raw: $zero }")
+    }
+    if func_ptrs.contains(c_type) {
+        return ("u64", "0u64")
+    }
+    if basetypes.get_view(c_type) is .Some(bt_v) {
+        let bt = bt_v.to_owned()
+        if primitive_blood_type(bt) is .Some(pt) {
+            return (pt.clone(), primitive_default(pt))
+        }
+        if bt == "VkFlags" { return ("u32", "0u32") }
+        if bt == "VkFlags64" { return ("u64", "0u64") }
+        if bt == "u64" || bt == "pointer" { return ("u64", "0u64") }
+        if bt == "u32" { return ("u32", "0u32") }
+        if bt == "i32" { return ("i32", "0i32") }
+        if enums.get_view(bt) is .Some(en) {
+            let name = en.to_owned()
+            if flag_widths.get_view(name) is .Some(bw) {
+                let zero = if bw == 64 { "0u64" } else { "0u32" }
+                return (name.clone(), "$name { raw: $zero }")
+            }
+            return (name.clone(), "$name { raw: 0i32 }")
+        }
+        if structs.contains(bt) {
+            let sname = strip_vk_type_prefix(bt)
+            return (sname.clone(), "$sname {}")
+        }
+    }
+    if structs.contains(c_type) {
+        let sname = strip_vk_type_prefix(c_type)
+        return (sname.clone(), "$sname {}")
+    }
+    ("u64", "0u64")
+}
+
+priv fn resolve_abi_param_type(
+    p: ParamDef,
+    enum_widths: Map<str, (bool, u32)>,
+    handles: Map<str, bool>,
+    basetypes: Map<str, str>,
+    func_ptrs: Map<str, bool>,
+) -> str {
+    if p.ptr_depth > 0 || !p.array_len.is_empty() {
+        return "u64"
+    }
+    if p.c_type == "size_t" {
+        return "std.ffi.CSize"
+    }
+    if primitive_blood_type(p.c_type) is .Some(pt) {
+        return pt
+    }
+    if handles.contains(p.c_type) || func_ptrs.contains(p.c_type) {
+        return "u64"
+    }
+    if enum_widths.get_view(p.c_type) is .Some(info) {
+        if info.0 {
+            return if info.1 == 64 { "u64" } else { "u32" }
+        }
+        return "i32"
+    }
+    if basetypes.get_view(p.c_type) is .Some(bt) {
+        if bt == "VkFlags" || bt == "u32" { return "u32" }
+        if bt == "VkFlags64" || bt == "u64" || bt == "pointer" { return "u64" }
+        if bt == "i32" { return "i32" }
+        if primitive_blood_type(bt) is .Some(pt) { return pt }
+        if enum_widths.get_view(bt) is .Some(info) {
+            if info.0 {
+                return if info.1 == 64 { "u64" } else { "u32" }
+            }
+            return "i32"
+        }
+    }
+    "u64"
+}
+
+priv fn resolve_abi_return_type(
+    rt: str,
+    enum_widths: Map<str, (bool, u32)>,
+    handles: Map<str, bool>,
+    basetypes: Map<str, str>,
+    func_ptrs: Map<str, bool>,
+) -> str {
+    if rt == "void" || rt.is_empty() { return "" }
+    if rt == "size_t" { return "std.ffi.CSize" }
+    if primitive_blood_type(rt) is .Some(pt) { return pt }
+    if handles.contains(rt) || func_ptrs.contains(rt) { return "u64" }
+    if enum_widths.get_view(rt) is .Some(info) {
+        if info.0 {
+            return if info.1 == 64 { "u64" } else { "u32" }
+        }
+        return "i32"
+    }
+    if basetypes.get_view(rt) is .Some(bt) {
+        if bt == "VkFlags" || bt == "u32" { return "u32" }
+        if bt == "VkFlags64" || bt == "u64" || bt == "pointer" { return "u64" }
+        if bt == "i32" { return "i32" }
+        if primitive_blood_type(bt) is .Some(pt) { return pt }
+    }
+    "u64"
+}
+
+priv fn const_lookup_u64(name: str, const_vals: Map<str, u64>) -> u64 {
+    if parse_u64_digits_emit(name) is .Some(n) { return n }
+    const_vals.get_cloned(name) ?? 1
+}
+
+priv fn parse_u64_digits_emit(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    try {
+        .Some(std.num.parse_u64(t)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+}
+
+priv fn compute_struct_layouts(
+    reg: Registry,
+    enum_widths: Map<str, (bool, u32)>,
+    handles: Map<str, bool>,
+    basetypes: Map<str, str>,
+    func_ptrs: Map<str, bool>,
+    const_vals: Map<str, u64>,
+) -> Map<str, (u64, u64)> {
+    let layouts: Map<str, (u64, u64)> = Map.new()
+    for _pass in 0..8 {
+        for s in reg.structs {
+            if !s.enabled { continue }
+            let size: u64 = 0
+            let max_align: u64 = 1
+            for m in s.members {
+                let elem_sa: (u64, u64) = if m.ptr_depth > 0 {
+                    (8, 8)
+                } else if primitive_blood_type(m.c_type) is .Some(pt) {
+                    primitive_size_align(pt)
+                } else if handles.contains(m.c_type) || func_ptrs.contains(m.c_type) {
+                    (8, 8)
+                } else if enum_widths.get_view(m.c_type) is .Some(ew) {
+                    if ew.0 && ew.1 == 64 { (8, 8) } else { (4, 4) }
+                } else if basetypes.get_view(m.c_type) is .Some(bt) {
+                    if bt == "VkFlags64" || bt == "u64" || bt == "pointer" { (8, 8) }
+                    else if primitive_blood_type(bt) is .Some(pt) { primitive_size_align(pt) }
+                    else if layouts.get_cloned(bt) is .Some(sub) { sub }
+                    else { (4, 4) }
+                } else if layouts.get_cloned(m.c_type) is .Some(sub) {
+                    sub
+                } else {
+                    (8, 8)
+                }
+                let count: u64 = 1
+                if !m.array_len.is_empty() {
+                    let dims = parse_dim_list_raw(m.array_len)
+                    for d in dims {
+                        count *= const_lookup_u64(d, const_vals)
+                    }
+                }
+                let m_size = elem_sa.0 * count
+                let m_align = elem_sa.1
+                if m_align > max_align { max_align = m_align }
+                if s.is_union {
+                    if m_size > size { size = m_size }
+                } else {
+                    size = align_up(size, m_align) + m_size
+                }
+            }
+            let total = align_up(size, max_align)
+            let final_size = if total == 0 { 1 } else { total }
+            layouts.insert(s.name.clone(), (final_size, max_align))
+        }
+    }
+    layouts
+}
+
+priv fn parse_dim_list_raw(array_len: str) -> Vec<str> {
+    let dims: Vec<str> = []
+    if !array_len.starts_with("[") {
+        dims.push(array_len.clone())
+        return dims
+    }
+    let b: [u8] = array_len
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '[' {
+            let start = i + 1
+            let j = start
+            while j < b.len() && b[j] != ']' { j += 1 }
+            if j > start && j < b.len() {
+                dims.push(array_len[start..j].clone())
+            }
+            i = j + 1
+        } else {
+            i += 1
+        }
+    }
+    dims
+}
+
+/// Emits deterministic `enums.blood`, `types.blood`, and `commands.blood` under `namespace vk.raw`.
+pub fn emit_blood(reg: Registry, opts: GenOptions, move stats: GenStats) -> (GeneratedFiles, GenStats) {
+    let const_map: Map<str, str> = Map.new()
+    let const_vals: Map<str, u64> = Map.new()
+    let handles_map: Map<str, bool> = Map.new()
+    let func_ptr_map: Map<str, bool> = Map.new()
+    let structs_map: Map<str, bool> = Map.new()
+    let enum_blood_names: Map<str, str> = Map.new()
+    let enum_widths: Map<str, (bool, u32)> = Map.new()
+    let flag_widths: Map<str, u32> = Map.new()
+    let basetype_map: Map<str, str> = Map.new()
+    let emitted_enum_consts: Map<str, bool> = Map.new()
+    let stype_const_map: Map<str, str> = Map.new()
+
+    for h in reg.handles {
+        handles_map.insert(h.name.clone(), true)
+    }
+    for fp in reg.func_ptrs {
+        func_ptr_map.insert(fp.clone(), true)
+    }
+    for s in reg.structs {
+        if s.enabled {
+            structs_map.insert(s.name.clone(), true)
+        }
+    }
+
+    // Track bitmask widths and blood names.
+    for e in reg.enums {
+        let bname = if e.is_bitmask {
+            flag_bits_to_flags_name(e.name)
+        } else {
+            strip_vk_type_prefix(e.name)
+        }
+        enum_blood_names.insert(e.name.clone(), bname.clone())
+        enum_widths.insert(e.name.clone(), (e.is_bitmask, e.bitwidth))
+        if e.is_bitmask {
+            flag_widths.insert(bname, e.bitwidth)
+        }
+    }
+
+    // Track basetypes and empty bitmask `Vk*Flags` types.
+    for bt in reg.basetypes {
+        if bt.is_bitmask {
+            if !bt.requires_enum.is_empty() {
+                if enum_blood_names.get_view(bt.requires_enum) is .Some(mapped_v) {
+                    let mapped = mapped_v.to_owned()
+                    basetype_map.insert(bt.name.clone(), mapped.clone())
+                    enum_blood_names.insert(bt.name.clone(), mapped.clone())
+                    if flag_widths.get_view(mapped) is .Some(bw) {
+                        enum_widths.insert(bt.name.clone(), (true, bw))
+                    }
+                    continue
+                }
+            }
+            let bname = strip_vk_type_prefix(bt.name)
+            if flag_widths.get_cloned(bname) is .Some(bw) {
+                basetype_map.insert(bt.name.clone(), bt.name.clone())
+                enum_blood_names.insert(bt.name.clone(), bname)
+                enum_widths.insert(bt.name.clone(), (true, bw))
+            } else {
+                // Check if alias of another bitmask or standalone empty flags.
+                let bw: u32 = if bt.c_type == "VkFlags64" { 64 } else { 32 }
+                if !flag_widths.contains(bname) && bt.c_type.starts_with("VkFlags") {
+                    flag_widths.insert(bname.clone(), bw)
+                    enum_blood_names.insert(bt.name.clone(), bname.clone())
+                    enum_widths.insert(bt.name.clone(), (true, bw))
+                } else {
+                    basetype_map.insert(bt.name.clone(), bt.c_type.clone())
+                }
+            }
+        } else {
+            basetype_map.insert(bt.name.clone(), bt.c_type.clone())
+        }
+    }
+
+    // Resolve API constants.
+    let resolved_consts: Vec<(str, str, str)> = []
+    for c in reg.constants {
+        if !c.alias_of.is_empty() {
+            continue
+        }
+        if translate_c_const(c.raw_value) is .Some(tv) {
+            let bname = strip_prefix(c.name, "VK_")
+            const_map.insert(c.name.clone(), bname.clone())
+            if parse_u64_digits_emit(c.raw_value) is .Some(n) {
+                const_vals.insert(c.name.clone(), n)
+            }
+            resolved_consts.push((bname, tv.0, tv.1))
+        }
+    }
+
+    // Compute C layouts for unions.
+    let layouts = compute_struct_layouts(reg, enum_widths, handles_map, basetype_map, func_ptr_map, const_vals)
+
+    // -----------------------------------------------------------------------
+    // 1. Emit enums.blood
+    // -----------------------------------------------------------------------
+    let eb = std.bytes.Bytes.with_capacity(131_072)
+    eb.push_str("// Generated by vk-gen from vk.xml (Vulkan 1.${opts.max_minor}, VK_HEADER_VERSION ${reg.header_version}). Do not edit.\n")
+    eb.push_str("namespace vk.raw\n\n")
+    eb.push_str("pub const HEADER_VERSION: u32 = ${reg.header_version}u32\n\n")
+
+    eb.push_str("pub fn make_api_version(variant: u32, major: u32, minor: u32, patch: u32) -> u32 {\n")
+    eb.push_str("    (variant << 29) | (major << 22) | (minor << 12) | patch\n")
+    eb.push_str("}\n\n")
+    eb.push_str("pub fn api_version_variant(version: u32) -> u32 { version >> 29 }\n")
+    eb.push_str("pub fn api_version_major(version: u32) -> u32 { (version >> 22) & 0x7fu32 }\n")
+    eb.push_str("pub fn api_version_minor(version: u32) -> u32 { (version >> 12) & 0x3ffu32 }\n")
+    eb.push_str("pub fn api_version_patch(version: u32) -> u32 { version & 0xfffu32 }\n\n")
+
+    for c in resolved_consts {
+        eb.push_str("pub const ${c.0}: ${c.1} = ${c.2}\n")
+        stats.constants += 1
+    }
+    eb.push_str("\n")
+
+    // Emit Vulkan enums and bitmasks.
+    let emitted_flag_structs: Map<str, bool> = Map.new()
+    for e in reg.enums {
+        let bname = enum_blood_names.get_cloned(e.name) ?? strip_vk_type_prefix(e.name)
+        if e.is_bitmask {
+            let raw_ty = if e.bitwidth == 64 { "u64" } else { "u32" }
+            let zero = if e.bitwidth == 64 { "0u64" } else { "0u32" }
+            if !emitted_flag_structs.contains(bname) {
+                emitted_flag_structs.insert(bname.clone(), true)
+                eb.push_str("@repr(transparent) @derive(Copy, Eq, Hash, Show)\n")
+                eb.push_str("pub struct $bname { pub raw: $raw_ty }\n")
+                eb.push_str("pub fn $bname.empty() -> $bname { $bname { raw: $zero } }\n")
+                eb.push_str("pub fn $bname.from_raw(raw: $raw_ty) -> $bname { $bname { raw } }\n")
+                eb.push_str("pub fn $bname.with(a: $bname, b: $bname) -> $bname { $bname { raw: a.raw | b.raw } }\n")
+                eb.push_str("pub fn $bname.without(a: $bname, b: $bname) -> $bname { $bname { raw: a.raw & (~b.raw) } }\n")
+                eb.push_str("pub fn $bname.contains(a: $bname, b: $bname) -> bool { (a.raw & b.raw) == b.raw }\n")
+                eb.push_str("pub fn $bname.is_empty(a: $bname) -> bool { a.raw == $zero }\n")
+                stats.bitmasks += 1
+            }
+            for item in e.items {
+                if !item.alias_of.is_empty() { continue }
+                if !is_int_literal(item.value) { continue }
+                let cname = strip_prefix(item.name, "VK_")
+                if emitted_enum_consts.contains(cname) { continue }
+                emitted_enum_consts.insert(cname.clone(), true)
+                let val_lit = if e.bitwidth == 64 { "${item.value}u64" } else { "${item.value}u32" }
+                eb.push_str("pub const $cname: $bname = $bname { raw: $val_lit }\n")
+            }
+            eb.push_str("\n")
+        } else {
+            eb.push_str("@repr(transparent) @derive(Copy, Eq, Ord, Hash, Show)\n")
+            eb.push_str("pub struct $bname { pub raw: i32 }\n")
+            eb.push_str("pub fn $bname.from_raw(raw: i32) -> $bname { $bname { raw } }\n")
+            stats.enums += 1
+            for item in e.items {
+                if !item.alias_of.is_empty() { continue }
+                if !is_int_literal(item.value) { continue }
+                let cname = strip_prefix(item.name, "VK_")
+                if emitted_enum_consts.contains(cname) { continue }
+                emitted_enum_consts.insert(cname.clone(), true)
+                if e.name == "VkStructureType" {
+                    stype_const_map.insert(item.name.clone(), cname.clone())
+                }
+                eb.push_str("pub const $cname: $bname = $bname { raw: ${item.value}i32 }\n")
+            }
+            eb.push_str("\n")
+        }
+    }
+
+    // Emit empty flag structs declared as `typedef VkFlags VkFooFlags;` with no FlagBits enum.
+    for bt in reg.basetypes {
+        if !bt.is_bitmask { continue }
+        let bname = strip_vk_type_prefix(bt.name)
+        if !bt.requires_enum.is_empty() && enum_blood_names.contains(bt.requires_enum) { continue }
+        if emitted_flag_structs.contains(bname) { continue }
+        if !bt.c_type.starts_with("VkFlags") { continue }
+        emitted_flag_structs.insert(bname.clone(), true)
+        let raw_ty = if bt.c_type == "VkFlags64" { "u64" } else { "u32" }
+        let zero = if bt.c_type == "VkFlags64" { "0u64" } else { "0u32" }
+        eb.push_str("@repr(transparent) @derive(Copy, Eq, Hash, Show)\n")
+        eb.push_str("pub struct $bname { pub raw: $raw_ty }\n")
+        eb.push_str("pub fn $bname.empty() -> $bname { $bname { raw: $zero } }\n")
+        eb.push_str("pub fn $bname.from_raw(raw: $raw_ty) -> $bname { $bname { raw } }\n")
+        eb.push_str("pub fn $bname.with(a: $bname, b: $bname) -> $bname { $bname { raw: a.raw | b.raw } }\n")
+        eb.push_str("pub fn $bname.without(a: $bname, b: $bname) -> $bname { $bname { raw: a.raw & (~b.raw) } }\n")
+        eb.push_str("pub fn $bname.contains(a: $bname, b: $bname) -> bool { (a.raw & b.raw) == b.raw }\n")
+        eb.push_str("pub fn $bname.is_empty(a: $bname) -> bool { a.raw == $zero }\n\n")
+        stats.bitmasks += 1
+    }
+
+    // Emit typed `VkError` enum from negative `VkResult` values.
+    let err_entries: Vec<(str, str)> = []
+    let seen_err_codes: Map<str, bool> = Map.new()
+    for e in reg.enums {
+        if e.name != "VkResult" { continue }
+        for item in e.items {
+            if !item.alias_of.is_empty() { continue }
+            if !item.is_negative { continue }
+            if seen_err_codes.contains(item.value) { continue }
+            seen_err_codes.insert(item.value.clone(), true)
+            let stripped = strip_prefix(item.name, "VK_ERROR_")
+            let variant = if item.name.starts_with("VK_ERROR_") {
+                upper_snake_to_camel(stripped)
+            } else {
+                upper_snake_to_camel(strip_prefix(item.name, "VK_"))
+            }
+            err_entries.push((variant, item.value.clone()))
+        }
+    }
+    eb.push_str("@derive(Copy, Eq, Show)\n")
+    eb.push_str("pub enum VkError {\n")
+    for ee in err_entries {
+        eb.push_str("    ${ee.0}\n")
+    }
+    eb.push_str("    Other { code: i32 }\n")
+    eb.push_str("}\n\n")
+    eb.push_str("pub fn VkError.from_code(code: i32) -> VkError {\n")
+    eb.push_str("    match code {\n")
+    for ee in err_entries {
+        eb.push_str("        ${ee.1}i32 => .${ee.0}\n")
+    }
+    eb.push_str("        _ => .Other { code }\n")
+    eb.push_str("    }\n")
+    eb.push_str("}\n\n")
+    eb.push_str("pub fn VkError.code(err: VkError) -> i32 {\n")
+    eb.push_str("    match err {\n")
+    for ee in err_entries {
+        eb.push_str("        .${ee.0} => ${ee.1}i32\n")
+    }
+    eb.push_str("        .Other(code) => code\n")
+    eb.push_str("    }\n")
+    eb.push_str("}\n")
+
+    // -----------------------------------------------------------------------
+    // 2. Emit types.blood
+    // -----------------------------------------------------------------------
+    let tb = std.bytes.Bytes.with_capacity(262_144)
+    tb.push_str("// Generated by vk-gen from vk.xml (Vulkan 1.${opts.max_minor}, VK_HEADER_VERSION ${reg.header_version}). Do not edit.\n")
+    tb.push_str("namespace vk.raw\n\n")
+
+    // Raw opaque handles.
+    let seen_handles: Map<str, bool> = Map.new()
+    for h in reg.handles {
+        let hname = "Raw${strip_vk_type_prefix(h.name)}"
+        if seen_handles.contains(hname) { continue }
+        seen_handles.insert(hname.clone(), true)
+        tb.push_str("@repr(transparent) @derive(Copy, Eq, Hash, Show)\n")
+        tb.push_str("pub struct $hname { pub raw: u64 }\n")
+        tb.push_str("pub fn $hname.null() -> $hname { $hname { raw: 0u64 } }\n")
+        tb.push_str("pub fn $hname.is_null(h: $hname) -> bool { h.raw == 0u64 }\n\n")
+        stats.handles += 1
+    }
+
+    // Structs and unions (unions emitted as aligned `@repr(C)` byte storage structs).
+    let seen_structs: Map<str, bool> = Map.new()
+    for s in reg.structs {
+        if !s.enabled { continue }
+        let sname = strip_vk_type_prefix(s.name)
+        if seen_structs.contains(sname) { continue }
+        seen_structs.insert(sname.clone(), true)
+        if s.is_union {
+            let sa = layouts.get_cloned(s.name) ?? (8, 8)
+            if sa.1 > 1 {
+                tb.push_str("@align(${sa.1}) ")
+            }
+            tb.push_str("@repr(C) @derive(Copy)\n")
+            tb.push_str("pub struct $sname {\n")
+            tb.push_str("    pub raw: [u8; ${sa.0}] = [0u8; ${sa.0}]\n")
+            tb.push_str("}\n\n")
+            stats.unions += 1
+        } else {
+            tb.push_str("@repr(C) @derive(Copy)\n")
+            tb.push_str("pub struct $sname {\n")
+            for m in s.members {
+                let fname = to_snake_case(m.name)
+                if m.ptr_depth > 0 {
+                    if !m.array_len.is_empty() {
+                        let dims = parse_dim_list(m.array_len, const_vals)
+                        let ty = "u64"
+                        let def = "0u64"
+                        for di in 0..dims.len() {
+                            let d = dims[dims.len() - 1 - di].clone()
+                            ty = "[$ty; $d]"
+                            def = "[$def; $d]"
+                        }
+                        tb.push_str("    pub $fname: $ty = $def\n")
+                    } else {
+                        tb.push_str("    pub $fname: u64 = 0u64\n")
+                    }
+                } else {
+                    let info = resolve_type_info(
+                        m.c_type,
+                        enum_blood_names,
+                        flag_widths,
+                        handles_map,
+                        basetype_map,
+                        func_ptr_map,
+                        structs_map,
+                    )
+                    let base_ty = info.0
+                    let base_def: str = if m.c_type == "VkStructureType" && !m.default_enum_value.is_empty() {
+                        match stype_const_map.get_view(m.default_enum_value) {
+                            .Some(sc) => sc.to_owned()
+                            .None => info.1.clone()
+                        }
+                    } else {
+                        info.1.clone()
+                    }
+                    if !m.array_len.is_empty() {
+                        let dims = parse_dim_list(m.array_len, const_vals)
+                        let ty = base_ty
+                        let def = base_def
+                        for di in 0..dims.len() {
+                            let d = dims[dims.len() - 1 - di].clone()
+                            ty = "[$ty; $d]"
+                            def = "[$def; $d]"
+                        }
+                        tb.push_str("    pub $fname: $ty = $def\n")
+                    } else {
+                        tb.push_str("    pub $fname: $base_ty = $base_def\n")
+                    }
+                }
+            }
+            tb.push_str("}\n\n")
+            stats.structs += 1
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Emit commands.blood
+    // -----------------------------------------------------------------------
+    let cb = std.bytes.Bytes.with_capacity(131_072)
+    cb.push_str("// Generated by vk-gen from vk.xml (Vulkan 1.${opts.max_minor}, VK_HEADER_VERSION ${reg.header_version}). Do not edit.\n")
+    cb.push_str("namespace vk.raw\n\n")
+
+    let global_cmds: Vec<(str, str)> = []
+    let instance_cmds: Vec<(str, str)> = []
+    let device_cmds: Vec<(str, str)> = []
+    let seen_cmds: Map<str, bool> = Map.new()
+
+    cb.push_str("pub extern service VkIndirect {\n")
+    for cmd in reg.commands {
+        if !cmd.enabled { continue }
+        if seen_cmds.contains(cmd.name) { continue }
+        seen_cmds.insert(cmd.name.clone(), true)
+        let fn_name = to_snake_case(cmd.name)
+        let short_name = to_snake_case(strip_prefix(cmd.name, "vk"))
+        let is_gipa = cmd.name == "vkGetInstanceProcAddr"
+        let is_gdpa = cmd.name == "vkGetDeviceProcAddr"
+
+        cb.push_str("    @indirect fn $fn_name(fp: u64")
+        for p in cmd.params {
+            let pname = to_snake_case(p.name)
+            let pty = if (is_gipa || is_gdpa) && p.name == "pName" {
+                "std.ffi.CStr"
+            } else {
+                resolve_abi_param_type(p, enum_widths, handles_map, basetype_map, func_ptr_map)
+            }
+            cb.push_str(", $pname: $pty")
+        }
+        cb.push_str(")")
+        let rty = resolve_abi_return_type(cmd.return_type, enum_widths, handles_map, basetype_map, func_ptr_map)
+        if !rty.is_empty() {
+            cb.push_str(" -> $rty")
+        }
+        cb.push_str("\n")
+
+        let lvl = dispatch_level(cmd)
+        if is_gipa {
+            stats.global_cmds += 1
+        } else if lvl == "global" {
+            global_cmds.push((short_name, cmd.name.clone()))
+            stats.global_cmds += 1
+        } else if lvl == "instance" {
+            instance_cmds.push((short_name, cmd.name.clone()))
+            stats.instance_cmds += 1
+        } else {
+            device_cmds.push((short_name, cmd.name.clone()))
+            stats.device_cmds += 1
+        }
+        stats.commands += 1
+    }
+    cb.push_str("}\n\n")
+
+    // GlobalTable
+    cb.push_str("@derive(Copy)\n")
+    cb.push_str("pub struct GlobalTable {\n")
+    cb.push_str("    pub get_instance_proc_addr: u64 = 0u64\n")
+    for gc in global_cmds {
+        cb.push_str("    pub ${gc.0}: u64 = 0u64\n")
+    }
+    cb.push_str("}\n\n")
+    cb.push_str("pub fn GlobalTable.load(gipa: u64) -> GlobalTable needs { std.Unsafe, VkIndirect } {\n")
+    cb.push_str("    GlobalTable {\n")
+    cb.push_str("        get_instance_proc_addr: gipa\n")
+    for gc in global_cmds {
+        cb.push_str("        ${gc.0}: VkIndirect.vk_get_instance_proc_addr(gipa, 0u64, c\"${gc.1}\")\n")
+    }
+    cb.push_str("    }\n")
+    cb.push_str("}\n\n")
+
+    // InstanceTable
+    cb.push_str("@derive(Copy)\n")
+    cb.push_str("pub struct InstanceTable {\n")
+    for ic in instance_cmds {
+        cb.push_str("    pub ${ic.0}: u64 = 0u64\n")
+    }
+    for dc in device_cmds {
+        cb.push_str("    pub ${dc.0}: u64 = 0u64\n")
+    }
+    cb.push_str("}\n\n")
+    cb.push_str("pub fn InstanceTable.load(gipa: u64, instance: u64) -> InstanceTable needs { std.Unsafe, VkIndirect } {\n")
+    cb.push_str("    InstanceTable {\n")
+    for ic in instance_cmds {
+        cb.push_str("        ${ic.0}: VkIndirect.vk_get_instance_proc_addr(gipa, instance, c\"${ic.1}\")\n")
+    }
+    for dc in device_cmds {
+        cb.push_str("        ${dc.0}: VkIndirect.vk_get_instance_proc_addr(gipa, instance, c\"${dc.1}\")\n")
+    }
+    cb.push_str("    }\n")
+    cb.push_str("}\n\n")
+
+    // DeviceTable
+    cb.push_str("@derive(Copy)\n")
+    cb.push_str("pub struct DeviceTable {\n")
+    for dc in device_cmds {
+        cb.push_str("    pub ${dc.0}: u64 = 0u64\n")
+    }
+    cb.push_str("}\n\n")
+    cb.push_str("priv fn pick_fp(gdpa_fp: u64, fallback_fp: u64) -> u64 {\n")
+    cb.push_str("    if gdpa_fp != 0u64 { gdpa_fp } else { fallback_fp }\n")
+    cb.push_str("}\n\n")
+    cb.push_str("pub fn DeviceTable.load(gdpa: u64, device: u64, fallback: InstanceTable) -> DeviceTable needs { std.Unsafe, VkIndirect } {\n")
+    cb.push_str("    DeviceTable {\n")
+    for dc in device_cmds {
+        cb.push_str("        ${dc.0}: pick_fp(VkIndirect.vk_get_device_proc_addr(gdpa, device, c\"${dc.1}\"), fallback.${dc.0})\n")
+    }
+    cb.push_str("    }\n")
+    cb.push_str("}\n")
+
+    let files = GeneratedFiles {
+        enums_blood: (eb.to_str() ?? "")
+        types_blood: (tb.to_str() ?? "")
+        commands_blood: (cb.to_str() ?? "")
+    }
+    (files, stats)
+}

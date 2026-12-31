@@ -1,0 +1,112 @@
+namespace vk_gen
+
+@derive(Copy)
+pub struct GenOptions {
+    pub max_minor: u32 = 4
+    pub all_extensions: bool = false
+    pub strict: bool = false
+}
+
+pub struct ConstantDef {
+    pub name: str
+    pub raw_value: str
+    pub alias_of: str = ""
+}
+
+pub struct HandleDef {
+    pub name: str
+    pub dispatchable: bool
+    pub alias_of: str = ""
+}
+
+pub struct BasetypeDef {
+    pub name: str
+    pub c_type: str
+    pub is_bitmask: bool = false
+    pub requires_enum: str = ""
+}
+
+pub struct EnumItem {
+    pub name: str
+    pub value: str
+    pub is_negative: bool = false
+    pub alias_of: str = ""
+}
+
+pub struct EnumDef {
+    pub name: str
+    pub is_bitmask: bool = false
+    pub bitwidth: u32 = 32
+    pub is_signed: bool = false
+    pub items: Vec<EnumItem> = []
+}
+
+pub struct MemberDef {
+    pub name: str
+    pub c_type: str
+    pub ptr_depth: u32 = 0
+    pub is_const_ptr: bool = false
+    pub array_len: str = ""
+    pub bitfield_bits: u32 = 0
+    pub default_enum_value: str = ""
+    pub len_attr: str = ""
+    pub optional: bool = false
+}
+
+pub struct StructDef {
+    pub name: str
+    pub is_union: bool = false
+    pub alias_of: str = ""
+    pub from_extension: bool = false
+    pub enabled: bool = false
+    pub members: Vec<MemberDef> = []
+}
+
+pub struct ParamDef {
+    pub name: str
+    pub c_type: str
+    pub ptr_depth: u32 = 0
+    pub is_const_ptr: bool = false
+    pub array_len: str = ""
+    pub optional: bool = false
+}
+
+pub struct CommandDef {
+    pub name: str
+    pub return_type: str
+    pub params: Vec<ParamDef> = []
+    pub success_codes: Vec<str> = []
+    pub error_codes: Vec<str> = []
+    pub alias_of: str = ""
+    pub from_extension: bool = false
+    pub enabled: bool = false
+}
+
+pub struct Registry {
+    pub header_version: str = "unknown"
+    pub constants: Vec<ConstantDef> = []
+    pub handles: Vec<HandleDef> = []
+    pub basetypes: Vec<BasetypeDef> = []
+    pub enums: Vec<EnumDef> = []
+    pub structs: Vec<StructDef> = []
+    pub commands: Vec<CommandDef> = []
+    pub func_ptrs: Vec<str> = []
+    pub warnings: Vec<str> = []
+    pub result_aliases: Map<str, str> = Map.new()
+}
+
+pub struct GenStats {
+    pub header_version: str = "unknown"
+    pub constants: u64 = 0
+    pub handles: u64 = 0
+    pub enums: u64 = 0
+    pub bitmasks: u64 = 0
+    pub structs: u64 = 0
+    pub unions: u64 = 0
+    pub commands: u64 = 0
+    pub global_cmds: u64 = 0
+    pub instance_cmds: u64 = 0
+    pub device_cmds: u64 = 0
+    pub extensions_enabled: u64 = 0
+    pub warnings: Vec<str> = []
+}

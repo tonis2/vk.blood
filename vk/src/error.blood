@@ -1,0 +1,22 @@
+namespace vk
+
+/// Errors returned by high-level `vk.Vk` operations.
+@derive(Eq, Show)
+pub enum Error {
+    LoaderNotFound
+    SymbolNotFound { name: str }
+    Driver { code: vk.raw.VkError }
+    InvalidHandle { kind: str, id: u64 }
+    Validation { message: str }
+    NotSupported { feature: str }
+    Utf8Malformed
+    BufferOverflow
+    AllocationNoRoom
+}
+
+/// Converts a raw Vulkan `VkResult` status code into `fails { Error }` when negative.
+pub fn check_vk_result(code: i32) fails { Error } {
+    if code < 0i32 {
+        fail Error.Driver { code: vk.raw.VkError.from_code(code) }
+    }
+}

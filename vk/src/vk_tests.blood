@@ -1,0 +1,265 @@
+namespace vk
+
+priv fn make_host_flags() -> vk.raw.MemoryPropertyFlags {
+    vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+}
+
+priv fn make_transfer_usage(is_src: bool) -> vk.raw.BufferUsageFlags {
+    if is_src { vk.raw.BUFFER_USAGE_TRANSFER_SRC_BIT } else { vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT }
+}
+
+priv fn run_buffer_copy_round_trip(payload: [u8], src_size: u64, dst_size: u64, src_off: u64, dst_off: u64) -> Vec<u8> needs { Vk } fails { Error } {
+    let inst = Vk.create_instance(InstanceDesc {})?
+    defer Vk.destroy_instance(move inst)
+
+    let selected = select_physical_device(inst)?
+    let pdev = selected.0
+
+    let families = Vk.queue_family_properties(inst, pdev)?
+    let q_family = find_queue_family(families, vk.raw.QUEUE_TRANSFER_BIT)?
+    let mem_props = Vk.memory_properties(inst, pdev)?
+
+    let dev = Vk.create_device(inst, pdev, DeviceDesc {
+        queues: [QueueRequest { family_index: q_family, priorities: [1.0] }]
+    })?
+    defer Vk.destroy_device(move dev)
+
+    let queue = Vk.get_device_queue(dev, q_family, 0u32)?
+    let host_flags = make_host_flags()
+
+    let src_pair = create_buffer_with_memory(dev, mem_props, BufferDesc { size: src_size, usage: make_transfer_usage(true) }, host_flags)?
+    let src_buf = src_pair.0
+    let src_mem = src_pair.1
+    defer Vk.destroy_buffer(dev, move src_buf)
+    defer Vk.free_memory(dev, move src_mem)
+
+    let dst_pair = create_buffer_with_memory(dev, mem_props, BufferDesc { size: dst_size, usage: make_transfer_usage(false) }, host_flags)?
+    let dst_buf = dst_pair.0
+    let dst_mem = dst_pair.1
+    defer Vk.destroy_buffer(dev, move dst_buf)
+    defer Vk.free_memory(dev, move dst_mem)
+
+    Vk.write_mapped_memory(dev, src_mem, src_off, payload)?
+
+    let pool = Vk.create_command_pool(dev, CommandPoolDesc {
+        queue_family_index: q_family
+        flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    })?
+    defer Vk.destroy_command_pool(dev, move pool)
+
+    let fence = Vk.create_fence(dev, FenceDesc {})?
+    defer Vk.destroy_fence(dev, move fence)
+
+    let cmd = Vk.allocate_command_buffer(dev, pool)?
+    let rec = Vk.begin_command_buffer(dev, move cmd, true)?
+    Vk.cmd_copy_buffer(dev, mut rec, src_buf, dst_buf, src_off, dst_off, payload.len()) catch {
+        e => {
+            if (try {
+                let ex = Vk.end_command_buffer(dev, move rec)?
+                let cb = Vk.reset_command_buffer(dev, move ex)?
+                Vk.free_command_buffer(dev, pool, move cb)
+                true
+            } catch {
+                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+                | Error.InvalidHandle { .. } | Error.Validation { .. }
+                | Error.NotSupported { .. } | Error.Utf8Malformed
+                | Error.BufferOverflow | Error.AllocationNoRoom => false
+            }) {}
+            fail e
+        }
+    }
+    let exec = Vk.end_command_buffer(dev, move rec)?
+    let readback = try {
+        Vk.queue_submit_one(dev, queue, exec, .Some(fence))?
+        let signaled = Vk.wait_for_fence(dev, fence, 5_000_000_000u64)?
+        if !signaled {
+            fail Error.Validation { message: "fence timed out" }
+        }
+        Vk.device_wait_idle(dev)?
+        Vk.read_mapped_memory(dev, dst_mem, dst_off, payload.len())?
+    } catch {
+        e => {
+            if (try {
+                let cb = Vk.reset_command_buffer(dev, move exec)?
+                Vk.free_command_buffer(dev, pool, move cb)
+                true
+            } catch {
+                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+                | Error.InvalidHandle { .. } | Error.Validation { .. }
+                | Error.NotSupported { .. } | Error.Utf8Malformed
+                | Error.BufferOverflow | Error.AllocationNoRoom => false
+            }) {}
+            fail e
+        }
+    }
+    let cmd_reset = Vk.reset_command_buffer(dev, move exec)?
+    Vk.free_command_buffer(dev, pool, move cmd_reset)
+    readback
+}
+
+priv fn assert_all_sim_handles_freed() needs { VkSimTape } {
+    assert VkSimTape.live_instances() == 0
+    assert VkSimTape.live_devices() == 0
+    assert VkSimTape.live_buffers() == 0
+    assert VkSimTape.live_images() == 0
+    assert VkSimTape.live_memories() == 0
+    assert VkSimTape.mapped_memories() == 0
+    assert VkSimTape.live_fences() == 0
+    assert VkSimTape.live_semaphores() == 0
+    assert VkSimTape.live_command_pools() == 0
+    assert VkSimTape.live_command_buffers() == 0
+}
+
+test "sim queries and physical device ranking" {
+    provide { Vk.Sim } {
+        let v = Vk.instance_version()?
+        assert vk.raw.api_version_major(v) == 1
+        assert vk.raw.api_version_minor(v) == 3
+
+        let exts = Vk.enumerate_instance_extensions()?
+        assert !exts.is_empty()
+        let layers = Vk.enumerate_instance_layers()?
+        assert !layers.is_empty()
+
+        // Replace mock devices with CPU + Integrated + Discrete and verify Discrete wins.
+        VkSimTape.reset_mock_devices()
+        let empty_mp = MemoryProperties {}
+        let qf: Vec<QueueFamilyInfo> = [QueueFamilyInfo { index: 0u32, flags: vk.raw.QUEUE_TRANSFER_BIT, queue_count: 1u32 }]
+        VkSimTape.add_mock_device(PhysicalDeviceInfo { name: "SoftCPU", kind: .Cpu }, qf, empty_mp)
+        VkSimTape.add_mock_device(PhysicalDeviceInfo { name: "iGPU", kind: .IntegratedGpu }, qf, empty_mp)
+        VkSimTape.add_mock_device(PhysicalDeviceInfo { name: "dGPU", kind: .DiscreteGpu }, qf, empty_mp)
+
+        let inst = Vk.create_instance(InstanceDesc {})?
+        let best_res = try {
+            select_physical_device(inst)?
+        } catch {
+            e => {
+                Vk.destroy_instance(move inst)
+                fail e
+            }
+        }
+        Vk.destroy_instance(move inst)
+        assert best_res.1.name == "dGPU"
+        assert best_res.1.kind == .DiscreteGpu
+        assert_all_sim_handles_freed()
+    }
+}
+
+test "sim end-to-end buffer copy round-trip and audit log" {
+    provide { Vk.Sim } {
+        let payload: Vec<u8> = Vec.with_capacity(64)
+        for i in 0..64u64 {
+            payload.push(((i * 7 + 13) & 0xff).to_u8())
+        }
+        let got = run_buffer_copy_round_trip(payload, 256u64, 256u64, 0u64, 0u64)?
+        assert got.len() == payload.len()
+        for i in 0..payload.len() {
+            assert got[i] == payload[i]
+        }
+        assert VkSimTape.op_count() > 15
+        assert_all_sim_handles_freed()
+    }
+}
+
+test "sim fault injection cleans up linear handles via errdefer" {
+    provide { Vk.Sim } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let selected = select_physical_device(inst)?
+        let pdev = selected.0
+        let families = Vk.queue_family_properties(inst, pdev)?
+        let qf = find_queue_family(families, vk.raw.QUEUE_TRANSFER_BIT)?
+        let mem_props = Vk.memory_properties(inst, pdev)?
+        let dev = Vk.create_device(inst, pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: qf, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+
+        // Fault 1: AllocateMemory fails -> errdefer must destroy the buffer.
+        VkSimTape.inject_fault(.AllocateMemory, .OutOfDeviceMemory, 0u32, 1u32)
+        let got_oom: Option<vk.raw.VkError> = try {
+            let pair = create_buffer_with_memory(dev, mem_props, BufferDesc { size: 1024u64, usage: make_transfer_usage(true) }, make_host_flags())?
+            Vk.destroy_buffer(dev, move pair.0)
+            Vk.free_memory(dev, move pair.1)
+            .None
+        } catch {
+            Error.Driver(code) => .Some(code)
+            other => fail other
+        }
+        assert got_oom == .Some(.OutOfDeviceMemory)
+        assert VkSimTape.live_buffers() == 0
+        assert VkSimTape.live_memories() == 0
+
+        // Fault 2: BindBufferMemory fails -> errdefer must free memory AND destroy buffer.
+        VkSimTape.inject_fault(.BindBufferMemory, .DeviceLost, 0u32, 1u32)
+        let got_lost: Option<vk.raw.VkError> = try {
+            let pair = create_buffer_with_memory(dev, mem_props, BufferDesc { size: 1024u64, usage: make_transfer_usage(true) }, make_host_flags())?
+            Vk.destroy_buffer(dev, move pair.0)
+            Vk.free_memory(dev, move pair.1)
+            .None
+        } catch {
+            Error.Driver(code) => .Some(code)
+            other => fail other
+        }
+        assert got_lost == .Some(.DeviceLost)
+        assert VkSimTape.live_buffers() == 0
+        assert VkSimTape.live_memories() == 0
+    }
+}
+
+test "property: random buffer copies never leak handles under Vk.Sim" (seed: u64, mut tape: std.Tape) {
+    provide { Vk.Sim } {
+        let len = tape.pick(240) + 16
+        let src_pad = tape.pick(64)
+        let dst_pad = tape.pick(64)
+        let src_size = len + src_pad + 32
+        let dst_size = len + dst_pad + 32
+        let src_off = tape.pick(src_pad + 1)
+        let dst_off = tape.pick(dst_pad + 1)
+        let fault_mode = tape.pick(5)
+
+        let payload: Vec<u8> = Vec.with_capacity(len)
+        for _i in 0..len {
+            payload.push(tape.pick(256).to_u8())
+        }
+
+        if fault_mode == 1 {
+            VkSimTape.inject_fault(.AllocateMemory, .OutOfDeviceMemory, 0u32, 1u32)
+        } else if fault_mode == 2 {
+            VkSimTape.inject_fault(.BindBufferMemory, .DeviceLost, 0u32, 1u32)
+        } else if fault_mode == 3 {
+            VkSimTape.inject_fault(.BeginCommandBuffer, .OutOfHostMemory, 0u32, 1u32)
+        }
+
+        if fault_mode == 0 || fault_mode == 4 {
+            let got = run_buffer_copy_round_trip(payload, src_size, dst_size, src_off, dst_off)?
+            assert got.len() == payload.len()
+            for i in 0..payload.len() {
+                assert got[i] == payload[i]
+            }
+        } else {
+            let failed = try {
+                let _ = run_buffer_copy_round_trip(payload, src_size, dst_size, src_off, dst_off)?
+                false
+            } catch {
+                Error.Driver(_) => true
+                other => fail other
+            }
+            assert failed
+        }
+
+        assert_all_sim_handles_freed()
+    }
+}
+
+test "live vulkan driver buffer copy round-trip" {
+    provide { std.Unsafe, VkShim, vk.raw.VkIndirect, Vk.Live(default_loader_paths()) } {
+        let v = Vk.instance_version()?
+        assert v >= vk.raw.make_api_version(0, 1, 0, 0)
+
+        let msg = "Blood Vulkan Live Transfer!"
+        let payload: Vec<u8> = std.bytes.of_str(msg)
+        let got = run_buffer_copy_round_trip(payload, 256u64, 256u64, 0u64, 0u64)?
+        assert std.text.from_utf8_slice(got)? == msg
+    }
+}

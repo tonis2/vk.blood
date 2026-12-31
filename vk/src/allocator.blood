@@ -1,0 +1,958 @@
+namespace vk
+
+/// Backing memory classification for an allocation or buffer pool.
+@derive(Copy, Eq, Show)
+pub enum GpuType {
+    HostVisible
+    DeviceOnly
+    CpuOnly
+}
+
+/// A free byte range inside a `MemoryPage`, sorted by offset with no touching neighbors.
+@derive(Copy, Eq, Show)
+pub struct FreeBlock {
+    pub offset: u64
+    pub size: u64
+}
+
+/// Snapshot of memory held by a `MemoryAllocator`.
+@derive(Copy, Eq, Show)
+pub struct MemoryStats {
+    pub allocated: u64 = 0u64
+    pub used: u64 = 0u64
+    pub idle: u64 = 0u64
+    pub pending: u64 = 0u64
+    pub pages: u64 = 0u64
+    pub idle_pages: u64 = 0u64
+}
+
+/// Configuration for creating a `MemoryAllocator`.
+pub struct MemoryAllocatorConfig {
+    pub mem_props: MemoryProperties
+    pub transfer_queue: Queue
+    pub transfer_queue_family: u32 = 0u32
+    pub default_page_size: u64 = 64_000_000u64
+    pub allocate_flags: vk.raw.MemoryAllocateFlags = vk.raw.MemoryAllocateFlags.empty()
+    pub frames_in_flight: u32 = 2u32
+}
+
+/// Rounds `value` up to a multiple of `factor` without overflowing `value + factor - 1`.
+pub fn align_up(value: u64, factor: u64) -> u64 {
+    if factor <= 1u64 { return value }
+    let rem = value % factor
+    if rem == 0u64 {
+        value
+    } else {
+        value + (factor - rem)
+    }
+}
+
+/// Pure range check used by every page placement: verifies that `required_size`
+/// bytes aligned to `alignment` fit within `[used_size, page_size)` without overflow.
+pub fn allocation_fits(page_size: u64, used_size: u64, required_size: u64, alignment: u64) -> bool {
+    if used_size > page_size { return false }
+    if alignment > 1u64 {
+        let rem = used_size % alignment
+        if rem != 0u64 {
+            let pad = alignment - rem
+            if pad > page_size - used_size { return false }
+            let offset = used_size + pad
+            return required_size <= page_size - offset
+        }
+    }
+    required_size <= page_size - used_size
+}
+
+priv linear struct MemoryPage {
+    page_id: u64
+    memory: DeviceMemory
+    size: u64
+    used_size: u64
+    live: u64
+    dedicated: bool
+    mapped: Option<MappedPtr>
+    properties: vk.raw.MemoryPropertyFlags
+    memory_type: u32
+    last_used: u64
+    free_blocks: Vec<FreeBlock>
+}
+
+priv fn page_reset(mut p: MemoryPage) {
+    p.free_blocks.clear()
+    p.free_blocks.push(FreeBlock { offset: 0u64, size: p.size })
+    p.used_size = 0u64
+    p.live = 0u64
+}
+
+priv fn page_is_idle(p: MemoryPage) -> bool {
+    p.live == 0u64
+}
+
+priv fn page_take(mut p: MemoryPage, size: u64, alignment: u64) -> Option<(u64, u64)> {
+    for i in 0..p.free_blocks.len() {
+        let block = p.free_blocks[i]
+        let block_end = block.offset + block.size
+        if !allocation_fits(block_end, block.offset, size, alignment) {
+            continue
+        }
+        let at = align_up(block.offset, alignment)
+        let pad = at - block.offset
+        let taken = pad + size
+        if taken == block.size {
+            let _ = p.free_blocks.remove(i) catch { std.NotFound { .. } => FreeBlock { offset: 0u64, size: 0u64 } }
+        } else {
+            p.free_blocks[i] = FreeBlock { offset: block.offset + taken, size: block.size - taken }
+        }
+        p.used_size += taken
+        p.live += 1u64
+        return .Some((at, pad))
+    }
+    .None
+}
+
+priv fn page_give_back(mut p: MemoryPage, offset: u64, size: u64) {
+    if p.live == 0u64 { return }
+    p.live -= 1u64
+    if p.live == 0u64 {
+        page_reset(mut p)
+        return
+    }
+    p.used_size -= size
+
+    let i: u64 = 0u64
+    let count = p.free_blocks.len()
+    while i < count && p.free_blocks[i].offset < offset {
+        i += 1u64
+    }
+    let joins_before = i > 0u64 && (p.free_blocks[i - 1u64].offset + p.free_blocks[i - 1u64].size == offset)
+    let joins_after = i < count && (offset + size == p.free_blocks[i].offset)
+
+    if joins_before && joins_after {
+        p.free_blocks[i - 1u64].size += size + p.free_blocks[i].size
+        let _ = p.free_blocks.remove(i) catch { std.NotFound { .. } => FreeBlock { offset: 0u64, size: 0u64 } }
+    } else if joins_before {
+        p.free_blocks[i - 1u64].size += size
+    } else if joins_after {
+        p.free_blocks[i].offset = offset
+        p.free_blocks[i].size += size
+    } else {
+        if i == count {
+            p.free_blocks.push(FreeBlock { offset, size })
+        } else {
+            let _ = try {
+                p.free_blocks.insert(i, FreeBlock { offset, size })?
+                true
+            } catch {
+                std.NotFound { .. } => false
+            }
+        }
+    }
+}
+
+priv linear enum PendingResource {
+    Buffer { handle: Buffer }
+    Image { handle: Image }
+}
+
+priv linear struct PendingFree {
+    resource: PendingResource
+    page_id: u64
+    offset: u64
+    size: u64
+    frame: u64
+}
+
+/// Owning linear GPU buffer allocation backed by a page in `MemoryAllocator`.
+/// Must be consumed by `MemoryAllocator.free_buffer` or `MemoryAllocator.free_buffer_later`.
+pub linear struct BufferAlloc {
+    pub buffer: Buffer
+    pub size: u64
+    pub used_size: u64
+    pub page_id: u64
+    pub page_offset: u64
+    pub padding: u64
+    pub gpu_type: GpuType
+    pub usage: vk.raw.BufferUsageFlags
+    pub address: u64
+}
+
+pub fn BufferAlloc.set_used_size(mut b: BufferAlloc, size: u64) {
+    b.used_size = size
+}
+
+/// Owning linear GPU image allocation backed by a page in `MemoryAllocator`.
+/// Must be consumed by `MemoryAllocator.free_image` or `MemoryAllocator.free_image_later`.
+pub linear struct ImageAlloc {
+    pub image: Image
+    pub size: u64
+    pub page_id: u64
+    pub page_offset: u64
+    pub padding: u64
+    pub gpu_type: GpuType
+}
+
+/// Page-based Vulkan memory allocator with dedicated large pages, first-fit free
+/// lists with coalescing, persistent host mapping, and deferred `free_later`.
+pub linear struct MemoryAllocator {
+    mem_props: MemoryProperties
+    transfer_queue: Queue
+    transfer_pool: CommandPool
+    default_page_size: u64
+    allocate_flags: vk.raw.MemoryAllocateFlags
+    frames_in_flight: u32
+    frame: u64
+    next_page_id: u64
+    pages: Vec<MemoryPage>
+    pending: Vec<PendingFree>
+}
+
+priv fn find_page_index(alloc: MemoryAllocator, page_id: u64) -> Option<u64> {
+    let view = alloc.pages.view_linear()
+    for i in 0..view.len() {
+        if view[i].page_id == page_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn release_page_at(mut alloc: MemoryAllocator, dev: Device, index: u64) needs { Vk } {
+    let page = alloc.pages.swap_remove(index) catch { std.NotFound { .. } => return }
+    let MemoryPage {
+        page_id: _
+        memory
+        size: _
+        used_size: _
+        live: _
+        dedicated: _
+        mapped
+        properties: _
+        memory_type: _
+        last_used: _
+        free_blocks: _
+    } = move page
+    if mapped is .Some(_) {
+        Vk.unmap_memory(dev, memory)
+    }
+    Vk.free_memory(dev, move memory)
+}
+
+priv fn give_back_page(mut alloc: MemoryAllocator, page_id: u64, offset: u64, size: u64) {
+    if find_page_index(alloc, page_id) is .Some(idx) {
+        page_give_back(mut alloc.pages[idx], offset, size)
+    }
+}
+
+priv fn release_pending_item(mut alloc: MemoryAllocator, dev: Device, move p: PendingFree) needs { Vk } {
+    let PendingFree { resource, page_id, offset, size, frame: _ } = move p
+    match move resource {
+        .Buffer(handle) => Vk.destroy_buffer(dev, move handle)
+        .Image(handle) => Vk.destroy_image(dev, move handle)
+    }
+    give_back_page(mut alloc, page_id, offset, size)
+}
+
+priv fn new_page(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    memory_type: u32,
+    properties: vk.raw.MemoryPropertyFlags,
+    size: u64,
+    dedicated: bool,
+) -> u64 needs { Vk } fails { Error } {
+    let desc = MemoryAllocDesc {
+        size
+        memory_type_index: memory_type
+        flags: alloc.allocate_flags
+    }
+    let mem = try {
+        Vk.allocate_memory(dev, desc)?
+    } catch {
+        Error.Driver(first_err) => {
+            if alloc.trim(dev) == 0u64 {
+                fail Error.Driver { code: first_err }
+            }
+            Vk.allocate_memory(dev, desc)?
+        }
+        other => fail other
+    }
+
+    let mapped: Option<MappedPtr> = if properties.contains(vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+        try {
+            .Some(Vk.map_memory(dev, mem, 0u64, size)?)
+        } catch {
+            e => {
+                Vk.free_memory(dev, move mem)
+                fail e
+            }
+        }
+    } else {
+        .None
+    }
+
+    let pid = alloc.next_page_id
+    alloc.next_page_id += 1u64
+    let page = MemoryPage {
+        page_id: pid
+        memory: move mem
+        size
+        used_size: 0u64
+        live: 0u64
+        dedicated
+        mapped
+        properties
+        memory_type
+        last_used: alloc.frame
+        free_blocks: [FreeBlock { offset: 0u64, size }]
+    }
+    let idx = alloc.pages.len_linear()
+    alloc.pages.push_linear(move page)
+    idx
+}
+
+priv fn place_alloc(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    properties: vk.raw.MemoryPropertyFlags,
+    memory_type_bits: u32,
+    size: u64,
+    alignment: u64,
+) -> (u64, u64, u64) needs { Vk } fails { Error } {
+    let memory_type = find_memory_type(alloc.mem_props, memory_type_bits, properties)?
+    let dedicated = size > alloc.default_page_size
+
+    let best_idx: Option<u64> = .None
+    let best_size: u64 = 0u64
+    let page_count = alloc.pages.len_linear()
+    for i in 0..page_count {
+        let same_kind = alloc.pages[i].memory_type == memory_type
+            && alloc.pages[i].properties == properties
+            && alloc.pages[i].dedicated == dedicated
+        if !same_kind { continue }
+        if !dedicated {
+            if page_take(mut alloc.pages[i], size, alignment) is .Some(placed) {
+                alloc.pages[i].last_used = alloc.frame
+                return (alloc.pages[i].page_id, placed.0, placed.1)
+            }
+            continue
+        }
+        let psize = alloc.pages[i].size
+        if !page_is_idle(alloc.pages[i]) || psize < size || psize - size > size / 4u64 {
+            continue
+        }
+        if best_idx is .None || psize < best_size {
+            best_idx = .Some(i)
+            best_size = psize
+        }
+    }
+
+    if best_idx is .Some(bi) {
+        if page_take(mut alloc.pages[bi], size, alignment) is .Some(placed) {
+            alloc.pages[bi].last_used = alloc.frame
+            return (alloc.pages[bi].page_id, placed.0, placed.1)
+        }
+    }
+
+    let _ = alloc.trim(dev)
+    let page_size = if dedicated { size } else { alloc.default_page_size }
+    let idx = new_page(mut alloc, dev, memory_type, properties, page_size, dedicated)?
+    match page_take(mut alloc.pages[idx], size, alignment) {
+        .Some(placed) => {
+            alloc.pages[idx].last_used = alloc.frame
+            (alloc.pages[idx].page_id, placed.0, placed.1)
+        }
+        .None => fail Error.AllocationNoRoom
+    }
+}
+
+priv fn gpu_type_for(properties: vk.raw.MemoryPropertyFlags) -> GpuType {
+    if properties.contains(vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+        .HostVisible
+    } else {
+        .DeviceOnly
+    }
+}
+
+priv fn copy_mem_props(mp: MemoryProperties) -> MemoryProperties {
+    MemoryProperties {
+        types: mp.types.clone()
+        heaps: mp.heaps.clone()
+    }
+}
+
+priv fn drain_empty_pages(move pages: Vec<MemoryPage>, dev: Device) needs { Vk } {
+    if pages.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let p = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            let MemoryPage {
+                page_id: _
+                memory
+                size: _
+                used_size: _
+                live: _
+                dedicated: _
+                mapped
+                properties: _
+                memory_type: _
+                last_used: _
+                free_blocks: _
+            } = move p
+            if mapped is .Some(_) {
+                Vk.unmap_memory(dev, memory)
+            }
+            Vk.free_memory(dev, move memory)
+        }
+        drain_empty_pages(move non_empty, dev)
+    }
+}
+
+priv fn drain_empty_pending(move pending: Vec<PendingFree>, dev: Device) needs { Vk } {
+    if pending.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let p = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            let PendingFree { resource, page_id: _, offset: _, size: _, frame: _ } = move p
+            match move resource {
+                .Buffer(handle) => Vk.destroy_buffer(dev, move handle)
+                .Image(handle) => Vk.destroy_image(dev, move handle)
+            }
+        }
+        drain_empty_pending(move non_empty, dev)
+    }
+}
+
+/// Opens a new `MemoryAllocator` for `dev`.
+pub fn MemoryAllocator.open(dev: Device, cfg: MemoryAllocatorConfig) -> MemoryAllocator needs { Vk } fails { Error } {
+    let default_page_size = if cfg.default_page_size == 0u64 { 64_000_000u64 } else { cfg.default_page_size }
+    let frames_in_flight = if cfg.frames_in_flight == 0u32 { 2u32 } else { cfg.frames_in_flight }
+    let pool = Vk.create_command_pool(dev, CommandPoolDesc {
+        queue_family_index: cfg.transfer_queue_family
+        flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    })?
+    MemoryAllocator {
+        mem_props: copy_mem_props(cfg.mem_props)
+        transfer_queue: cfg.transfer_queue
+        transfer_pool: move pool
+        default_page_size
+        allocate_flags: cfg.allocate_flags
+        frames_in_flight
+        frame: 0u64
+        next_page_id: 1u64
+        pages: std.Vec.new_linear()
+        pending: std.Vec.new_linear()
+    }
+}
+
+/// Waits for the GPU, releases every pending free and every page, and destroys the transfer pool.
+pub fn MemoryAllocator.destroy(dev: Device, move alloc: MemoryAllocator) needs { Vk } {
+    alloc.sync(dev, true)
+    while alloc.pages.len_linear() > 0u64 {
+        let last = alloc.pages.len_linear() - 1u64
+        release_page_at(mut alloc, dev, last)
+    }
+    let MemoryAllocator {
+        mem_props: _
+        transfer_queue: _
+        transfer_pool
+        default_page_size: _
+        allocate_flags: _
+        frames_in_flight: _
+        frame: _
+        next_page_id: _
+        pages
+        pending
+    } = move alloc
+    drain_empty_pending(move pending, dev)
+    drain_empty_pages(move pages, dev)
+    Vk.destroy_command_pool(dev, move transfer_pool)
+}
+
+/// Allocates a buffer and binds it inside a matching memory page.
+/// Automatically adds `TRANSFER_DST` and stages `initial_data` for device-local buffers.
+pub fn MemoryAllocator.new_buffer(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    usage: vk.raw.BufferUsageFlags,
+    properties: vk.raw.MemoryPropertyFlags,
+    size: u64,
+    initial_data: Option<[u8]>,
+) -> BufferAlloc needs { Vk } fails { Error } {
+    let is_dev_local = properties.contains(vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+    let is_host_vis = properties.contains(vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+    let actual_usage = if is_dev_local && initial_data is .Some(_) {
+        usage.with(vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT)
+    } else {
+        usage
+    }
+
+    let buf = Vk.create_buffer(dev, BufferDesc { size, usage: actual_usage })?
+    let req = try {
+        Vk.buffer_memory_requirements(dev, buf)?
+    } catch {
+        e => {
+            Vk.destroy_buffer(dev, move buf)
+            fail e
+        }
+    }
+    let aligned_size = align_up(req.size, req.alignment)
+    let placed = try {
+        place_alloc(mut alloc, dev, properties, req.memory_type_bits, aligned_size, req.alignment)?
+    } catch {
+        e => {
+            Vk.destroy_buffer(dev, move buf)
+            fail e
+        }
+    }
+    let page_id = placed.0
+    let page_offset = placed.1
+    let padding = placed.2
+
+    let bind_res = try {
+        let pidx = find_page_index(alloc, page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: page_id }
+        Vk.bind_buffer_memory(dev, buf, alloc.pages[pidx].memory, page_offset)?
+        true
+    } catch {
+        e => {
+            give_back_page(mut alloc, page_id, page_offset - padding, aligned_size + padding)
+            Vk.destroy_buffer(dev, move buf)
+            fail e
+        }
+    }
+    let _ = bind_res
+
+    let address = if usage.contains(vk.raw.BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {
+        try {
+            Vk.buffer_device_address(dev, buf)?
+        } catch {
+            e => {
+                give_back_page(mut alloc, page_id, page_offset - padding, aligned_size + padding)
+                Vk.destroy_buffer(dev, move buf)
+                fail e
+            }
+        }
+    } else {
+        0u64
+    }
+
+    let out = BufferAlloc {
+        buffer: move buf
+        size: aligned_size
+        used_size: 0u64
+        page_id
+        page_offset
+        padding
+        gpu_type: gpu_type_for(properties)
+        usage: actual_usage
+        address
+    }
+
+    if initial_data is .Some(bytes) {
+        if is_host_vis {
+            try {
+                alloc.upload_buffer(dev, out, 0u64, bytes)?
+            } catch {
+                e => {
+                    alloc.free_buffer(dev, move out)
+                    fail e
+                }
+            }
+        } else if is_dev_local {
+            try {
+                alloc.stage_upload_at(dev, out.buffer, bytes, 0u64, .None)?
+            } catch {
+                e => {
+                    alloc.free_buffer(dev, move out)
+                    fail e
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Creates a Vulkan image and binds it inside a matching memory page.
+pub fn MemoryAllocator.new_image(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    desc: ImageDesc,
+    properties: vk.raw.MemoryPropertyFlags,
+) -> ImageAlloc needs { Vk } fails { Error } {
+    let img = Vk.create_image(dev, desc)?
+    let req = try {
+        Vk.image_memory_requirements(dev, img)?
+    } catch {
+        e => {
+            Vk.destroy_image(dev, move img)
+            fail e
+        }
+    }
+    let aligned_size = align_up(req.size, req.alignment)
+    let placed = try {
+        place_alloc(mut alloc, dev, properties, req.memory_type_bits, aligned_size, req.alignment)?
+    } catch {
+        e => {
+            Vk.destroy_image(dev, move img)
+            fail e
+        }
+    }
+    let page_id = placed.0
+    let page_offset = placed.1
+    let padding = placed.2
+
+    let _ = try {
+        let pidx = find_page_index(alloc, page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: page_id }
+        Vk.bind_image_memory(dev, img, alloc.pages[pidx].memory, page_offset)?
+        true
+    } catch {
+        e => {
+            give_back_page(mut alloc, page_id, page_offset - padding, aligned_size + padding)
+            Vk.destroy_image(dev, move img)
+            fail e
+        }
+    }
+
+    ImageAlloc {
+        image: move img
+        size: aligned_size
+        page_id
+        page_offset
+        padding
+        gpu_type: gpu_type_for(properties)
+    }
+}
+
+/// Writes directly into a host-visible `BufferAlloc` through its persistently mapped page.
+pub fn MemoryAllocator.upload_buffer(
+    alloc: MemoryAllocator,
+    dev: Device,
+    buf: BufferAlloc,
+    offset: u64,
+    data: [u8],
+) needs { Vk } fails { Error } {
+    if offset > buf.size || data.len() > buf.size - offset {
+        fail Error.BufferOverflow
+    }
+    let pidx = find_page_index(alloc, buf.page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: buf.page_id }
+    let view = alloc.pages.view_linear()
+    let ptr = view[pidx].mapped ?? fail Error.Validation { message: "upload_buffer on non-host-visible page" }
+    Vk.write_mapped_ptr(dev, ptr, view[pidx].memory, buf.page_offset + offset, data)?
+}
+
+/// Appends bytes to a host-visible `BufferAlloc` and advances `used_size`.
+pub fn MemoryAllocator.push_buffer(
+    alloc: MemoryAllocator,
+    dev: Device,
+    mut buf: BufferAlloc,
+    data: [u8],
+) needs { Vk } fails { Error } {
+    alloc.upload_buffer(dev, buf, buf.used_size, data)?
+    buf.used_size += data.len()
+}
+
+/// Reads bytes from a host-visible `BufferAlloc` through its persistently mapped page.
+pub fn MemoryAllocator.read_buffer(
+    alloc: MemoryAllocator,
+    dev: Device,
+    buf: BufferAlloc,
+    offset: u64,
+    len: u64,
+) -> Vec<u8> needs { Vk } fails { Error } {
+    if offset > buf.size || len > buf.size - offset {
+        fail Error.BufferOverflow
+    }
+    let pidx = find_page_index(alloc, buf.page_id) ?? fail Error.InvalidHandle { kind: "MemoryPage", id: buf.page_id }
+    let view = alloc.pages.view_linear()
+    let ptr = view[pidx].mapped ?? fail Error.Validation { message: "read_buffer on non-host-visible page" }
+    Vk.read_mapped_ptr(dev, ptr, view[pidx].memory, buf.page_offset + offset, len)?
+}
+
+/// Records, submits, and waits for a single buffer-to-buffer copy command.
+pub fn MemoryAllocator.single_time_copy(
+    alloc: MemoryAllocator,
+    dev: Device,
+    queue: Queue,
+    src: Buffer,
+    dst: Buffer,
+    src_offset: u64,
+    dst_offset: u64,
+    size: u64,
+) needs { Vk } fails { Error } {
+    let fence = Vk.create_fence(dev, FenceDesc {})?
+    defer Vk.destroy_fence(dev, move fence)
+
+    let cmd = Vk.allocate_command_buffer(dev, alloc.transfer_pool)?
+    let rec = Vk.begin_command_buffer(dev, move cmd, true)?
+    Vk.cmd_copy_buffer(dev, mut rec, src, dst, src_offset, dst_offset, size) catch {
+        e => {
+            if (try {
+                let ex = Vk.end_command_buffer(dev, move rec)?
+                let cb = Vk.reset_command_buffer(dev, move ex)?
+                Vk.free_command_buffer(dev, alloc.transfer_pool, move cb)
+                true
+            } catch {
+                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+                | Error.InvalidHandle { .. } | Error.Validation { .. }
+                | Error.NotSupported { .. } | Error.Utf8Malformed
+                | Error.BufferOverflow | Error.AllocationNoRoom => false
+            }) {}
+            fail e
+        }
+    }
+    let exec = Vk.end_command_buffer(dev, move rec)?
+    let submit_res = try {
+        Vk.queue_submit_one(dev, queue, exec, .Some(fence))?
+        let done = Vk.wait_for_fence(dev, fence, 5_000_000_000u64)?
+        if !done {
+            fail Error.Validation { message: "staging transfer fence timed out" }
+        }
+        true
+    } catch {
+        e => {
+            if (try {
+                let cb = Vk.reset_command_buffer(dev, move exec)?
+                Vk.free_command_buffer(dev, alloc.transfer_pool, move cb)
+                true
+            } catch {
+                Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+                | Error.InvalidHandle { .. } | Error.Validation { .. }
+                | Error.NotSupported { .. } | Error.Utf8Malformed
+                | Error.BufferOverflow | Error.AllocationNoRoom => false
+            }) {}
+            fail e
+        }
+    }
+    let _ = submit_res
+    let reset = Vk.reset_command_buffer(dev, move exec)?
+    Vk.free_command_buffer(dev, alloc.transfer_pool, move reset)
+}
+
+/// Uploads `data` into a sub-range of `dst` through a temporary host-visible staging buffer.
+pub fn MemoryAllocator.stage_upload_at(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    dst: Buffer,
+    data: [u8],
+    dst_offset: u64,
+    queue_override: Option<Queue>,
+) needs { Vk } fails { Error } {
+    if data.len() == 0u64 { return }
+    let queue = queue_override ?? alloc.transfer_queue
+    let host_props = vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+    let stage = alloc.new_buffer(dev, vk.raw.BUFFER_USAGE_TRANSFER_SRC_BIT, host_props, data.len(), .Some(data))?
+    let copy_res = try {
+        alloc.single_time_copy(dev, queue, stage.buffer, dst, 0u64, dst_offset, data.len())?
+        true
+    } catch {
+        e => {
+            alloc.free_buffer(dev, move stage)
+            fail e
+        }
+    }
+    let _ = copy_res
+    alloc.free_buffer(dev, move stage)
+}
+
+/// Copies `data` into `buf` at `dst_offset` using a staging buffer.
+pub fn MemoryAllocator.upload_from_stage(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    buf: BufferAlloc,
+    data: [u8],
+    dst_offset: u64,
+) needs { Vk } fails { Error } {
+    if dst_offset > buf.size || data.len() > buf.size - dst_offset {
+        fail Error.BufferOverflow
+    }
+    alloc.stage_upload_at(dev, buf.buffer, data, dst_offset, .None)?
+}
+
+/// Destroys a `BufferAlloc` immediately and returns its block to its page.
+pub fn MemoryAllocator.free_buffer(mut alloc: MemoryAllocator, dev: Device, move buf: BufferAlloc) needs { Vk } {
+    let BufferAlloc {
+        buffer
+        size
+        used_size: _
+        page_id
+        page_offset
+        padding
+        gpu_type: _
+        usage: _
+        address: _
+    } = move buf
+    Vk.destroy_buffer(dev, move buffer)
+    give_back_page(mut alloc, page_id, page_offset - padding, size + padding)
+}
+
+/// Queues a `BufferAlloc` to be destroyed once `frames_in_flight` calls to `sync` have passed.
+pub fn MemoryAllocator.free_buffer_later(mut alloc: MemoryAllocator, move buf: BufferAlloc) {
+    let BufferAlloc {
+        buffer
+        size
+        used_size: _
+        page_id
+        page_offset
+        padding
+        gpu_type: _
+        usage: _
+        address: _
+    } = move buf
+    let entry = PendingFree {
+        resource: .Buffer { handle: move buffer }
+        page_id
+        offset: page_offset - padding
+        size: size + padding
+        frame: alloc.frame
+    }
+    alloc.pending.push_linear(move entry)
+}
+
+/// Destroys an `ImageAlloc` immediately and returns its block to its page.
+pub fn MemoryAllocator.free_image(mut alloc: MemoryAllocator, dev: Device, move img: ImageAlloc) needs { Vk } {
+    let ImageAlloc { image, size, page_id, page_offset, padding, gpu_type: _ } = move img
+    Vk.destroy_image(dev, move image)
+    give_back_page(mut alloc, page_id, page_offset - padding, size + padding)
+}
+
+/// Queues an `ImageAlloc` to be destroyed once `frames_in_flight` calls to `sync` have passed.
+pub fn MemoryAllocator.free_image_later(mut alloc: MemoryAllocator, move img: ImageAlloc) {
+    let ImageAlloc { image, size, page_id, page_offset, padding, gpu_type: _ } = move img
+    let entry = PendingFree {
+        resource: .Image { handle: move image }
+        page_id
+        offset: page_offset - padding
+        size: size + padding
+        frame: alloc.frame
+    }
+    alloc.pending.push_linear(move entry)
+}
+
+/// Advances the allocator frame counter, freeing queued resources and aging out idle pages.
+/// When `wait_idle` is true, waits for the device to go idle and frees everything at once.
+pub fn MemoryAllocator.sync(mut alloc: MemoryAllocator, dev: Device, wait_idle: bool) needs { Vk } {
+    if wait_idle {
+        let _ = try {
+            Vk.device_wait_idle(dev)?
+            true
+        } catch {
+            Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+            | Error.InvalidHandle { .. } | Error.Validation { .. }
+            | Error.NotSupported { .. } | Error.Utf8Malformed
+            | Error.BufferOverflow | Error.AllocationNoRoom => false
+        }
+    }
+    alloc.frame += 1u64
+    let cur_frame = alloc.frame
+    let wait_frames = alloc.frames_in_flight.to_u64()
+
+    let i = alloc.pending.len_linear()
+    while i > 0u64 {
+        i -= 1u64
+        let ready = wait_idle || (cur_frame - alloc.pending[i].frame >= wait_frames)
+        if ready {
+            let p = alloc.pending.swap_remove(i) catch { std.NotFound { .. } => continue }
+            release_pending_item(mut alloc, dev, move p)
+        }
+    }
+
+    if wait_idle {
+        let _ = alloc.trim(dev)
+        return
+    }
+
+    let j = alloc.pages.len_linear()
+    while j > 0u64 {
+        j -= 1u64
+        if page_is_idle(alloc.pages[j]) && (cur_frame - alloc.pages[j].last_used >= wait_frames) {
+            release_page_at(mut alloc, dev, j)
+        }
+    }
+}
+
+/// Releases every page that currently holds no live allocations back to the driver.
+pub fn MemoryAllocator.trim(mut alloc: MemoryAllocator, dev: Device) -> u64 needs { Vk } {
+    let released: u64 = 0u64
+    let i = alloc.pages.len_linear()
+    while i > 0u64 {
+        i -= 1u64
+        if page_is_idle(alloc.pages[i]) {
+            released += alloc.pages[i].size
+            release_page_at(mut alloc, dev, i)
+        }
+    }
+    released
+}
+
+/// Returns current memory statistics across all pages and queued deferred frees.
+pub fn MemoryAllocator.stats(alloc: MemoryAllocator) -> MemoryStats {
+    let s = MemoryStats {}
+    let pv = alloc.pages.view_linear()
+    for i in 0..pv.len() {
+        s.allocated += pv[i].size
+        s.used += pv[i].used_size
+        s.pages += 1u64
+        if page_is_idle(pv[i]) {
+            s.idle += pv[i].size
+            s.idle_pages += 1u64
+        }
+    }
+    let pend = alloc.pending.view_linear()
+    for i in 0..pend.len() {
+        s.pending += pend[i].size
+    }
+    s
+}
+
+pub fn MemoryAllocator.total_allocated(alloc: MemoryAllocator) -> u64 { alloc.stats().allocated }
+pub fn MemoryAllocator.total_used(alloc: MemoryAllocator) -> u64 { alloc.stats().used }
+
+/// Total free bytes trapped inside non-idle pages (fragmentation cost).
+pub fn MemoryAllocator.total_fragmented(alloc: MemoryAllocator) -> u64 {
+    let total: u64 = 0u64
+    let pv = alloc.pages.view_linear()
+    for i in 0..pv.len() {
+        if !page_is_idle(pv[i]) {
+            total += pv[i].size - pv[i].used_size
+        }
+    }
+    total
+}
+
+pub fn MemoryAllocator.page_is_dedicated(alloc: MemoryAllocator, page_id: u64) -> Option<bool> {
+    if find_page_index(alloc, page_id) is .Some(idx) {
+        .Some(alloc.pages.view_linear()[idx].dedicated)
+    } else {
+        .None
+    }
+}
+
+pub fn MemoryAllocator.page_live_count(alloc: MemoryAllocator, page_id: u64) -> Option<u64> {
+    if find_page_index(alloc, page_id) is .Some(idx) {
+        .Some(alloc.pages.view_linear()[idx].live)
+    } else {
+        .None
+    }
+}
+
+pub fn MemoryAllocator.page_used_size(alloc: MemoryAllocator, page_id: u64) -> Option<u64> {
+    if find_page_index(alloc, page_id) is .Some(idx) {
+        .Some(alloc.pages.view_linear()[idx].used_size)
+    } else {
+        .None
+    }
+}
+
+pub fn MemoryAllocator.page_size(alloc: MemoryAllocator, page_id: u64) -> Option<u64> {
+    if find_page_index(alloc, page_id) is .Some(idx) {
+        .Some(alloc.pages.view_linear()[idx].size)
+    } else {
+        .None
+    }
+}
+
+pub fn MemoryAllocator.page_free_block_count(alloc: MemoryAllocator, page_id: u64) -> Option<u64> {
+    if find_page_index(alloc, page_id) is .Some(idx) {
+        .Some(alloc.pages.view_linear()[idx].free_blocks.len())
+    } else {
+        .None
+    }
+}

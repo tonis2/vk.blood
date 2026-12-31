@@ -1,0 +1,221 @@
+namespace vk_gen
+
+@derive(Eq, Show)
+pub enum XmlError {
+    Scan { detail: str }
+    UnclosedTag { tag: str }
+    UnexpectedEndTag { tag: str }
+    EmptyDocument
+}
+
+pub struct XmlAttr {
+    pub name: str
+    pub value: str
+}
+
+/// A child entry inside an XML element, preserving exact text/element ordering
+/// so mixed C declarations like `const <type>char</type>* const* <name>pp</name>`
+/// parse without heuristics.
+pub enum DomItem {
+    Elem { id: u64 }
+    Text { text: str }
+}
+
+pub struct XmlNode {
+    pub tag: str
+    pub attrs: Vec<XmlAttr>
+    pub items: Vec<DomItem>
+}
+
+pub struct XmlDoc {
+    pub nodes: Vec<XmlNode>
+    pub root: u64
+}
+
+pub fn XmlDoc.attr(doc: XmlDoc, id: u64, name: str) -> Option<str> {
+    let node = doc.nodes.get_view(id)
+    if node is .Some(n) {
+        for a in n.attrs {
+            if a.name == name {
+                return .Some(a.value.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn XmlDoc.has_attr(doc: XmlDoc, id: u64, name: str) -> bool {
+    doc.attr(id, name) is .Some(_)
+}
+
+pub fn XmlDoc.tag(doc: XmlDoc, id: u64) -> str {
+    let node = doc.nodes.get_view(id)
+    if node is .Some(n) { n.tag.clone() } else { "" }
+}
+
+/// Direct child element IDs of `id` in document order.
+pub fn XmlDoc.child_elems(doc: XmlDoc, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if doc.nodes.get_view(id) is .Some(n) {
+        for item in n.items {
+            if item is .Elem(cid) {
+                out.push(cid)
+            }
+        }
+    }
+    out
+}
+
+/// Concatenated direct text inside `id`, decoded from XML entities.
+pub fn XmlDoc.direct_text(doc: XmlDoc, id: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    if doc.nodes.get_view(id) is .Some(n) {
+        for item in n.items {
+            if item is .Text(t) {
+                out.push_str(t)
+            }
+        }
+    }
+    (out.to_str() ?? "")
+}
+
+/// Concatenated text of `id` and all descendants in document order.
+pub fn XmlDoc.all_text(doc: XmlDoc, id: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    collect_all_text(doc, id, mut out)
+    (out.to_str() ?? "")
+}
+
+priv fn collect_all_text(doc: XmlDoc, id: u64, mut out: std.bytes.Bytes) {
+    if doc.nodes.get_view(id) is .Some(n) {
+        for item in n.items {
+            match item {
+                .Text(t) => out.push_str(t)
+                .Elem(cid) => collect_all_text(doc, cid, mut out)
+            }
+        }
+    }
+}
+
+/// First direct child element with tag `name`.
+pub fn XmlDoc.first_child(doc: XmlDoc, id: u64, name: str) -> Option<u64> {
+    if doc.nodes.get_view(id) is .Some(n) {
+        for item in n.items {
+            if item is .Elem(cid) {
+                if doc.tag(cid) == name {
+                    return .Some(cid)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn read_attrs(tok: xml.Token, buf: [u8]) -> Vec<XmlAttr> {
+    let out: Vec<XmlAttr> = []
+    let attrs = tok.attrs(buf)
+    loop {
+        match attrs.next(buf) {
+            .Some(a) => {
+                let name = (std.text.from_utf8_slice(a.qualified(buf)) ?? "")
+                let val = a.value(buf)
+                out.push(XmlAttr { name, value: val })
+            }
+            .None => break
+        }
+    }
+    out
+}
+
+/// Parses an XML 1.0 document into a flat arena DOM using Blood's `xml.Scanner`.
+pub fn parse_xml(bytes: [u8]) -> XmlDoc fails { XmlError } {
+    let opts = xml.Options {
+        max_token_bytes: 33_554_432,
+        max_attributes: 65_536,
+        max_buffer_bytes: 0,
+        reject_duplicate_attrs: true,
+    }
+    let scanner = xml.Scanner.with_options(opts)
+    scanner.try_push(bytes) catch {
+        e => fail XmlError.Scan { detail: "$e" }
+    }
+    scanner.finish()
+
+    let nodes: Vec<XmlNode> = []
+    // Synthetic document root node at index 0.
+    nodes.push(XmlNode { tag: "#doc", attrs: [], items: [] })
+    let stack: Vec<u64> = [0]
+    let first_elem: Option<u64> = .None
+
+    loop {
+        let step = scanner.next() catch {
+            e => fail XmlError.Scan { detail: "$e" }
+        }
+        match step {
+            .Eof => break
+            .NeedMore => break
+            .Token(tok) => {
+                let buf = scanner.buffer()
+                match tok.kind {
+                    .StartTag => {
+                        let tag = (std.text.from_utf8_slice(tok.qualified(buf)) ?? "")
+                        let attrs = read_attrs(tok, buf)
+                        let new_id = nodes.len()
+                        nodes.push(XmlNode { tag, attrs, items: [] })
+                        let parent_id = stack[stack.len() - 1]
+                        nodes[parent_id].items.push(.Elem { id: new_id })
+                        if parent_id == 0 && first_elem is .None {
+                            first_elem = .Some(new_id)
+                        }
+                        stack.push(new_id)
+                    }
+                    .EmptyTag => {
+                        let tag = (std.text.from_utf8_slice(tok.qualified(buf)) ?? "")
+                        let attrs = read_attrs(tok, buf)
+                        let new_id = nodes.len()
+                        nodes.push(XmlNode { tag, attrs, items: [] })
+                        let parent_id = stack[stack.len() - 1]
+                        nodes[parent_id].items.push(.Elem { id: new_id })
+                        if parent_id == 0 && first_elem is .None {
+                            first_elem = .Some(new_id)
+                        }
+                    }
+                    .EndTag => {
+                        let tag = (std.text.from_utf8_slice(tok.qualified(buf)) ?? "")
+                        if stack.len() <= 1 {
+                            fail XmlError.UnexpectedEndTag { tag }
+                        }
+                        let top_id = stack.pop() catch { std.NotFound { .. } => 0 }
+                        let top_tag = nodes[top_id].tag.clone()
+                        if top_tag != tag {
+                            fail XmlError.UnexpectedEndTag { tag: "$tag (expected $top_tag)" }
+                        }
+                    }
+                    .Text => {
+                        let decoded = xml.decode(tok.content(buf))
+                        if !decoded.is_empty() {
+                            let parent_id = stack[stack.len() - 1]
+                            nodes[parent_id].items.push(.Text { text: decoded })
+                        }
+                    }
+                    .Cdata => {
+                        let text = (std.text.from_utf8_slice(tok.content(buf)) ?? "")
+                        if !text.is_empty() {
+                            let parent_id = stack[stack.len() - 1]
+                            nodes[parent_id].items.push(.Text { text })
+                        }
+                    }
+                    .Comment | .Pi | .Declaration => {}
+                }
+            }
+        }
+    }
+
+    if stack.len() > 1 {
+        let open_id = stack[stack.len() - 1]
+        let open_tag = nodes[open_id].tag.clone()
+        fail XmlError.UnclosedTag { tag: open_tag }
+    }
+    let root = first_elem ?? fail XmlError.EmptyDocument
+    XmlDoc { nodes, root }
+}

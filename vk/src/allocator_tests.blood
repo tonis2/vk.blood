@@ -1,0 +1,618 @@
+namespace vk
+
+priv const ALLOC_TEST_PAGE: u64 = 1_048_576u64
+priv const ALLOC_TEST_MB: u64 = 1_048_576u64
+
+priv fn alloc_dev_local_usage() -> vk.raw.BufferUsageFlags {
+    vk.raw.BUFFER_USAGE_STORAGE_BUFFER_BIT
+        .with(vk.raw.BUFFER_USAGE_TRANSFER_SRC_BIT)
+        .with(vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT)
+}
+
+priv fn alloc_host_props() -> vk.raw.MemoryPropertyFlags {
+    vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+}
+
+priv fn alloc_host_usage() -> vk.raw.BufferUsageFlags {
+    vk.raw.BUFFER_USAGE_STORAGE_BUFFER_BIT.with(vk.raw.BUFFER_USAGE_TRANSFER_DST_BIT)
+}
+
+priv fn open_test_env() -> (Instance, Device, Queue, MemoryProperties, u32) needs { Vk } fails { Error } {
+    let inst = Vk.create_instance(InstanceDesc { app: ApplicationDesc { name: "allocator tests" } })?
+    let pdev_res = try {
+        select_physical_device(inst)?
+    } catch {
+        e => {
+            Vk.destroy_instance(move inst)
+            fail e
+        }
+    }
+    let pdev = pdev_res.0
+    let families = try {
+        Vk.queue_family_properties(inst, pdev)?
+    } catch {
+        e => {
+            Vk.destroy_instance(move inst)
+            fail e
+        }
+    }
+    let q_family = try {
+        find_queue_family(families, vk.raw.QUEUE_TRANSFER_BIT)?
+    } catch {
+        e => {
+            Vk.destroy_instance(move inst)
+            fail e
+        }
+    }
+    let mem_props = try {
+        Vk.memory_properties(inst, pdev)?
+    } catch {
+        e => {
+            Vk.destroy_instance(move inst)
+            fail e
+        }
+    }
+    let dev = try {
+        Vk.create_device(inst, pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: q_family, priorities: [1.0] }]
+        })?
+    } catch {
+        e => {
+            Vk.destroy_instance(move inst)
+            fail e
+        }
+    }
+    let queue = try {
+        Vk.get_device_queue(dev, q_family, 0u32)?
+    } catch {
+        e => {
+            Vk.destroy_device(move dev)
+            Vk.destroy_instance(move inst)
+            fail e
+        }
+    }
+    (move inst, move dev, queue, mem_props, q_family)
+}
+
+priv fn open_test_allocator(dev: Device, queue: Queue, q_family: u32, mem_props: MemoryProperties) -> MemoryAllocator needs { Vk } fails { Error } {
+    MemoryAllocator.open(dev, MemoryAllocatorConfig {
+        mem_props: copy_mem_props(mem_props)
+        transfer_queue: queue
+        transfer_queue_family: q_family
+        default_page_size: ALLOC_TEST_PAGE
+        frames_in_flight: 2u32
+    })?
+}
+
+priv fn make_dev_buf(mut a: MemoryAllocator, dev: Device, size: u64) -> BufferAlloc needs { Vk } fails { Error } {
+    a.new_buffer(dev, alloc_dev_local_usage(), vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, size, .None)?
+}
+
+priv fn make_host_buf(mut a: MemoryAllocator, dev: Device, size: u64) -> BufferAlloc needs { Vk } fails { Error } {
+    a.new_buffer(dev, alloc_host_usage(), alloc_host_props(), size, .None)?
+}
+
+priv fn u32_to_le_bytes(v: u32) -> [u8; 4] {
+    [
+        (v & 0xffu32).to_u8(),
+        ((v >> 8) & 0xffu32).to_u8(),
+        ((v >> 16) & 0xffu32).to_u8(),
+        ((v >> 24) & 0xffu32).to_u8(),
+    ]
+}
+
+priv fn read_u32_le(bytes: [u8], off: u64) -> u32 {
+    bytes[off].to_u32()
+        | (bytes[off + 1u64].to_u32() << 8)
+        | (bytes[off + 2u64].to_u32() << 16)
+        | (bytes[off + 3u64].to_u32() << 24)
+}
+
+priv fn drain_test_bufs_later(mut a: MemoryAllocator, move bufs: Vec<BufferAlloc>) {
+    while bufs.len_linear() > 0u64 {
+        let b = bufs.pop_linear() catch { std.NotFound { .. } => break }
+        a.free_buffer_later(move b)
+    }
+    if bufs.into_empty() is .Err(non_empty) {
+        drain_test_bufs_later(mut a, move non_empty)
+    }
+}
+
+test "allocation_fits handles alignment and overflow boundaries" {
+    assert align_up(0u64, 256u64) == 0u64
+    assert align_up(1u64, 256u64) == 256u64
+    assert align_up(256u64, 256u64) == 256u64
+    assert align_up(17u64, 1u64) == 17u64
+
+    assert allocation_fits(1024u64, 0u64, 1024u64, 256u64)
+    assert !allocation_fits(1024u64, 1u64, 1024u64, 256u64)
+    assert allocation_fits(1024u64, 1u64, 768u64, 256u64)
+    assert !allocation_fits(1024u64, 1u64, 769u64, 256u64)
+    assert !allocation_fits(1024u64, 2048u64, 1u64, 16u64)
+    // Near u64::MAX must never wrap around.
+    assert !allocation_fits(std.u64.MAX, std.u64.MAX - 3u64, 16u64, 256u64)
+    assert allocation_fits(std.u64.MAX, std.u64.MAX - 16u64, 16u64, 1u64)
+}
+
+test "allocator: freed big page does not stay under a bigger one" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let first = make_dev_buf(mut a, dev, 4u64 * ALLOC_TEST_MB)?
+        a.free_buffer(dev, move first)
+        assert a.stats().idle_pages == 1u64
+
+        let second = make_dev_buf(mut a, dev, 8u64 * ALLOC_TEST_MB)?
+        defer a.free_buffer(dev, move second)
+        let s = a.stats()
+        assert s.pages == 1u64
+        assert s.allocated < 9u64 * ALLOC_TEST_MB
+    }
+}
+
+test "allocator: buffer made again reuses its dedicated page" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let first = make_dev_buf(mut a, dev, 4u64 * ALLOC_TEST_MB)?
+        let pid = first.page_id
+        a.free_buffer(dev, move first)
+
+        let again = make_dev_buf(mut a, dev, 4u64 * ALLOC_TEST_MB)?
+        defer a.free_buffer(dev, move again)
+        assert again.page_id == pid
+        assert a.stats().pages == 1u64
+    }
+}
+
+test "allocator: small buffer does not pin a big dedicated page" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let big = make_dev_buf(mut a, dev, 4u64 * ALLOC_TEST_MB)?
+        a.free_buffer(dev, move big)
+
+        let small = make_dev_buf(mut a, dev, 1024u64)?
+        defer a.free_buffer(dev, move small)
+        assert a.page_is_dedicated(small.page_id) == .Some(false)
+        assert a.stats().allocated <= ALLOC_TEST_PAGE
+    }
+}
+
+test "allocator: shared page freed out of order comes back whole" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let b0 = make_dev_buf(mut a, dev, 1000u64)?
+        errdefer a.free_buffer_later(move b0)
+        let b1 = make_dev_buf(mut a, dev, 70_000u64)?
+        errdefer a.free_buffer_later(move b1)
+        let b2 = make_dev_buf(mut a, dev, 300u64)?
+        errdefer a.free_buffer_later(move b2)
+        let b3 = make_dev_buf(mut a, dev, 4096u64)?
+        errdefer a.free_buffer_later(move b3)
+        let b4 = make_dev_buf(mut a, dev, 129_000u64)?
+        errdefer a.free_buffer_later(move b4)
+        let b5 = make_dev_buf(mut a, dev, 17u64)?
+        errdefer a.free_buffer_later(move b5)
+
+        let pid = b0.page_id
+        assert b1.page_id == pid && b2.page_id == pid && b3.page_id == pid && b4.page_id == pid && b5.page_id == pid
+        let t0 = b0.size + b0.padding
+        let t1 = b1.size + b1.padding
+        let t2 = b2.size + b2.padding
+        let t4 = b4.size + b4.padding
+        let t5 = b5.size + b5.padding
+
+        a.free_buffer(dev, move b3)
+        assert a.page_used_size(pid) == .Some(t0 + t1 + t2 + t4 + t5)
+        a.free_buffer(dev, move b0)
+        assert a.page_used_size(pid) == .Some(t1 + t2 + t4 + t5)
+        a.free_buffer(dev, move b5)
+        assert a.page_used_size(pid) == .Some(t1 + t2 + t4)
+        a.free_buffer(dev, move b1)
+        assert a.page_used_size(pid) == .Some(t2 + t4)
+        a.free_buffer(dev, move b4)
+        assert a.page_used_size(pid) == .Some(t2)
+        a.free_buffer(dev, move b2)
+
+        assert a.page_live_count(pid) == .Some(0u64)
+        assert a.page_used_size(pid) == .Some(0u64)
+        assert a.page_free_block_count(pid) == .Some(1u64)
+    }
+}
+
+test "allocator: trim gives back idle pages only" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let kept = make_dev_buf(mut a, dev, 2u64 * ALLOC_TEST_MB)?
+        defer a.free_buffer(dev, move kept)
+        let gone = make_dev_buf(mut a, dev, 1024u64)?
+        a.free_buffer(dev, move gone)
+
+        let released = a.trim(dev)
+        assert released == ALLOC_TEST_PAGE
+        assert a.stats().pages == 1u64
+        assert a.stats().idle_pages == 0u64
+    }
+}
+
+test "allocator: free_later waits out frames_in_flight" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let later = make_dev_buf(mut a, dev, 4u64 * ALLOC_TEST_MB)?
+        a.free_buffer_later(move later)
+        assert a.stats().pending >= 4u64 * ALLOC_TEST_MB
+        assert a.trim(dev) == 0u64
+
+        a.sync(dev, false)
+        assert a.stats().pages == 1u64
+        assert a.stats().idle_pages == 0u64
+
+        a.sync(dev, false)
+        let s = a.stats()
+        assert s.pending == 0u64
+        assert s.pages == 0u64
+    }
+}
+
+test "allocator: sync with wait_idle frees everything at once" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let big = make_dev_buf(mut a, dev, 4u64 * ALLOC_TEST_MB)?
+        errdefer a.free_buffer_later(move big)
+        let small = make_dev_buf(mut a, dev, 1024u64)?
+        errdefer a.free_buffer_later(move small)
+        let idle = make_host_buf(mut a, dev, 1024u64)?
+        a.free_buffer_later(move big)
+        a.free_buffer_later(move small)
+        a.free_buffer(dev, move idle)
+
+        a.sync(dev, true)
+        let s = a.stats()
+        assert s.pending == 0u64
+        assert s.pages == 0u64
+    }
+}
+
+test "allocator: destroy releases pending queue and all pages" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        errdefer MemoryAllocator.destroy(dev, move a)
+
+        let m = make_dev_buf(mut a, dev, 1024u64)?
+        a.free_buffer_later(move m)
+        let h = make_host_buf(mut a, dev, 1024u64)?
+        a.free_buffer_later(move h)
+
+        MemoryAllocator.destroy(dev, move a)
+        assert VkSimTape.live_buffers() == 0u64
+        assert VkSimTape.live_memories() == 0u64
+        assert VkSimTape.mapped_memories() == 0u64
+    }
+}
+
+test "allocator: page refilled every frame is kept then released when unused" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        for _f in 0..6u64 {
+            let stage = make_host_buf(mut a, dev, 1024u64)?
+            a.free_buffer(dev, move stage)
+            a.sync(dev, false)
+            assert a.stats().pages == 1u64
+        }
+        a.sync(dev, false)
+        assert a.stats().pages == 0u64
+    }
+}
+
+test "allocator: unused empty page goes back on sync" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let m = make_dev_buf(mut a, dev, 1024u64)?
+        a.free_buffer(dev, move m)
+        a.sync(dev, false)
+        assert a.stats().pages == 1u64
+        a.sync(dev, false)
+        assert a.stats().pages == 0u64
+    }
+}
+
+test "allocator: image allocations share pages and free cleanly now and later" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let desc = ImageDesc {
+            width: 64u32
+            height: 64u32
+            usage: vk.raw.IMAGE_USAGE_SAMPLED_BIT.with(vk.raw.IMAGE_USAGE_TRANSFER_DST_BIT)
+        }
+        let img1 = a.new_image(dev, desc, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT)?
+        errdefer a.free_image_later(move img1)
+        let img2 = a.new_image(dev, desc, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT)?
+        errdefer a.free_image_later(move img2)
+        assert img1.page_id == img2.page_id
+        assert a.page_live_count(img1.page_id) == .Some(2u64)
+
+        a.free_image(dev, move img1)
+        a.free_image_later(move img2)
+        assert VkSimTape.live_images() == 1u64
+        a.sync(dev, true)
+        assert VkSimTape.live_images() == 0u64
+        assert a.stats().pages == 0u64
+    }
+}
+
+test "allocator: OOM recovery trims idle pages and retries allocation" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let idle_buf = make_host_buf(mut a, dev, 1024u64)?
+        a.free_buffer(dev, move idle_buf)
+        assert a.stats().idle_pages == 1u64
+
+        // First AllocateMemory fails OOM; `new_page` trims the idle host page
+        // and retries, succeeding cleanly.
+        VkSimTape.inject_fault(.AllocateMemory, .OutOfDeviceMemory, 0u32, 1u32)
+        let idx = new_page(mut a, dev, 0u32, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, ALLOC_TEST_PAGE, false)?
+        assert idx == 0u64
+        assert a.stats().idle_pages == 1u64
+        assert a.stats().pages == 1u64
+    }
+}
+
+test "buffer_manager: free_later queues GPU pools and frees local buffers" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let gpu_buf = make_dev_buf(mut a, dev, 2048u64)?
+        let host_buf = try {
+            make_host_buf(mut a, dev, 2048u64)?
+        } catch {
+            e => {
+                a.free_buffer_later(move gpu_buf)
+                fail e
+            }
+        }
+        let bm = BufferManager.new()
+        let _p0 = bm.add_gpu(move gpu_buf)
+        let p1 = bm.add_gpu(move host_buf)
+        let p2 = bm.add_local(LocalBuffer.new())
+        errdefer BufferManager.free_later(mut a, move bm)
+
+        let _r1 = bm.alloc(mut a, dev, p1, 64u64, 1u64, .None)?
+        let r2 = bm.alloc(mut a, dev, p2, 64u64, 1u64, .None)?
+        bm.push_bytes(mut a, dev, mut r2, b"cpu-data")?
+        assert std.text.from_utf8_slice(bm.read_bytes(a, dev, r2, 0u64, 8u64)?)? == "cpu-data"
+
+        BufferManager.free_later(mut a, move bm)
+        assert a.stats().pending > 0u64
+        a.sync(dev, true)
+        assert a.stats().pages == 0u64
+    }
+}
+
+test "buffer_manager: device-local staged upload, alignment, BDA, push, overwrite" {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let bda_usage = alloc_dev_local_usage().with(vk.raw.BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+        let gpu_buf = a.new_buffer(dev, bda_usage, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 4096u64, .None)?
+        let readback = try {
+            make_host_buf(mut a, dev, 4096u64)?
+        } catch {
+            e => {
+                a.free_buffer_later(move gpu_buf)
+                fail e
+            }
+        }
+        defer a.free_buffer(dev, move readback)
+        let bm = BufferManager.new()
+        let p0 = bm.add_gpu(move gpu_buf)
+        defer BufferManager.free_now(mut a, dev, move bm)
+
+        let init_bytes: Vec<u8> = []
+        for v in 1..=4u32 {
+            let b = u32_to_le_bytes(v)
+            for i in 0..4u64 { init_bytes.push(b[i]) }
+        }
+        let first = bm.alloc(mut a, dev, p0, 16u64, 1u64, .Some(init_bytes))?
+        let second = bm.alloc(mut a, dev, p0, 64u64, 256u64, .None)?
+        assert second.offset == 256u64
+        let addr0 = bm.region_address(first)?
+        let addr1 = bm.region_address(second)?
+        assert addr0 > 0u64 && addr1 == addr0 + 256u64
+
+        let cafe = u32_to_le_bytes(0xCAFEu32)
+        bm.push_bytes(mut a, dev, mut second, cafe)?
+        assert second.used_size == 4u64
+        let n99 = u32_to_le_bytes(99u32)
+        bm.write_bytes(mut a, dev, first, 8u64, n99)?
+
+        bm.copy_pool_to_alloc(a, dev, p0, readback, 4096u64)?
+        let out = a.read_buffer(dev, readback, 0u64, 4096u64)?
+        assert read_u32_le(out, 0u64) == 1u32
+        assert read_u32_le(out, 4u64) == 2u32
+        assert read_u32_le(out, 8u64) == 99u32
+        assert read_u32_le(out, 12u64) == 4u32
+        assert read_u32_le(out, 256u64) == 0xCAFEu32
+    }
+}
+
+test "property: random allocator sequences preserve invariants and leak nothing" (seed: u64, mut tape: std.Tape) {
+    provide { Vk.Sim } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+        let held: Vec<BufferAlloc> = std.Vec.new_linear()
+        errdefer drain_test_bufs_later(mut a, move held)
+
+        for _step in 0..20u64 {
+            let op = tape.pick(6)
+            if op == 0 || op == 1 {
+                let sz = if tape.pick(5) == 0 {
+                    ALLOC_TEST_PAGE + 4096u64 + tape.pick(512) * 256u64
+                } else {
+                    256u64 + tape.pick(128) * 256u64
+                }
+                let b = if tape.pick(2) == 0 {
+                    make_dev_buf(mut a, dev, sz)?
+                } else {
+                    make_host_buf(mut a, dev, sz)?
+                }
+                held.push_linear(move b)
+            } else if op == 2 && !held.is_empty_linear() {
+                let b = held.pop_linear() catch { std.NotFound { .. } => continue }
+                a.free_buffer(dev, move b)
+            } else if op == 3 && !held.is_empty_linear() {
+                let b = held.pop_linear() catch { std.NotFound { .. } => continue }
+                a.free_buffer_later(move b)
+            } else if op == 4 {
+                a.sync(dev, false)
+            } else if op == 5 {
+                let _ = a.trim(dev)
+            }
+            let st = a.stats()
+            assert st.used <= st.allocated
+            assert st.idle <= st.allocated
+            assert st.idle_pages <= st.pages
+        }
+
+        drain_test_bufs_later(mut a, move held)
+        a.sync(dev, true)
+        assert a.stats().pages == 0u64
+        assert a.stats().pending == 0u64
+    }
+}
+
+test "live gpu: MemoryAllocator and BufferManager device-local staged transfer" {
+    provide { std.Unsafe, VkShim, vk.raw.VkIndirect, Vk.Live(default_loader_paths()) } {
+        let env = open_test_env()?
+        let inst = env.0
+        defer Vk.destroy_instance(move inst)
+        let dev = env.1
+        defer Vk.destroy_device(move dev)
+        let a = open_test_allocator(dev, env.2, env.4, env.3)?
+        defer MemoryAllocator.destroy(dev, move a)
+
+        let gpu_pool = a.new_buffer(dev, alloc_dev_local_usage(), vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 4096u64, .None)?
+        let readback = try {
+            make_host_buf(mut a, dev, 4096u64)?
+        } catch {
+            e => {
+                a.free_buffer_later(move gpu_pool)
+                fail e
+            }
+        }
+        defer a.free_buffer_later(move readback)
+        let bm = BufferManager.new()
+        let p0 = bm.add_gpu(move gpu_pool)
+        defer BufferManager.free_later(mut a, move bm)
+
+        let msg = std.bytes.of_str("Blood Allocator Live!")
+        let r0 = bm.alloc(mut a, dev, p0, 64u64, 1u64, .Some(msg))?
+        let r1 = bm.alloc(mut a, dev, p0, 64u64, 256u64, .None)?
+        assert r1.offset == 256u64
+
+        let tag = std.bytes.of_str("ALIGNED-256")
+        bm.push_bytes(mut a, dev, mut r1, tag)?
+        bm.write_bytes(mut a, dev, r0, 0u64, std.bytes.of_str("HELLO"))?
+
+        bm.copy_pool_to_alloc(a, dev, p0, readback, 4096u64)?
+        let out = a.read_buffer(dev, readback, 0u64, 4096u64)?
+        assert std.text.from_utf8_slice(out[0..msg.len()])? == "HELLO Allocator Live!"
+        assert std.text.from_utf8_slice(out[256u64..256u64 + tag.len()])? == "ALIGNED-256"
+    }
+}

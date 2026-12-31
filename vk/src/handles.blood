@@ -1,0 +1,115 @@
+namespace vk
+
+/// Owning linear Vulkan instance handle. Must be destroyed with `Vk.destroy_instance`.
+pub linear struct Instance {
+    priv raw: u64
+}
+
+pub fn Instance.raw_handle(h: Instance) -> u64 { h.raw }
+
+/// Owning linear Vulkan logical device handle. Must be destroyed with `Vk.destroy_device`.
+pub linear struct Device {
+    priv raw: u64
+}
+
+pub fn Device.raw_handle(h: Device) -> u64 { h.raw }
+
+/// Owning linear Vulkan buffer handle. Must be destroyed with `Vk.destroy_buffer`.
+pub linear struct Buffer {
+    priv raw: u64
+}
+
+pub fn Buffer.raw_handle(h: Buffer) -> u64 { h.raw }
+
+/// Owning linear Vulkan image handle. Must be destroyed with `Vk.destroy_image`.
+pub linear struct Image {
+    priv raw: u64
+}
+
+pub fn Image.raw_handle(h: Image) -> u64 { h.raw }
+
+/// Opaque handle representing a persistently mapped device memory range.
+@derive(Copy, Eq, Hash, Show)
+pub struct MappedPtr {
+    priv raw: u64
+}
+
+pub fn MappedPtr.raw_handle(p: MappedPtr) -> u64 { p.raw }
+
+/// Owning linear Vulkan device memory allocation. Must be released with `Vk.free_memory`.
+pub linear struct DeviceMemory {
+    priv raw: u64
+}
+
+pub fn DeviceMemory.raw_handle(h: DeviceMemory) -> u64 { h.raw }
+
+/// Owning linear Vulkan fence handle. Must be destroyed with `Vk.destroy_fence`.
+pub linear struct Fence {
+    priv raw: u64
+}
+
+pub fn Fence.raw_handle(h: Fence) -> u64 { h.raw }
+
+/// Owning linear Vulkan semaphore handle. Must be destroyed with `Vk.destroy_semaphore`.
+pub linear struct Semaphore {
+    priv raw: u64
+}
+
+pub fn Semaphore.raw_handle(h: Semaphore) -> u64 { h.raw }
+
+/// Owning linear Vulkan command pool handle. Must be destroyed with `Vk.destroy_command_pool`.
+pub linear struct CommandPool {
+    priv raw: u64
+}
+
+pub fn CommandPool.raw_handle(h: CommandPool) -> u64 { h.raw }
+
+/// Initial-state linear command buffer handle.
+/// Transitions: `allocate_command_buffer` -> `CommandBuffer`
+/// -> `begin_command_buffer` -> `RecordingCommandBuffer`
+/// -> `end_command_buffer` -> `ExecutableCommandBuffer`
+/// -> `reset_command_buffer` -> `CommandBuffer`
+/// -> `free_command_buffer`.
+pub linear struct CommandBuffer {
+    priv raw: u64
+    priv pool_raw: u64
+}
+
+pub fn CommandBuffer.raw_handle(h: CommandBuffer) -> u64 { h.raw }
+pub fn CommandBuffer.pool_handle(h: CommandBuffer) -> u64 { h.pool_raw }
+
+/// Recording-state linear command buffer handle. Only accepts `cmd_*` recording calls
+/// and must finish via `Vk.end_command_buffer`.
+pub linear struct RecordingCommandBuffer {
+    priv raw: u64
+    priv pool_raw: u64
+}
+
+pub fn RecordingCommandBuffer.raw_handle(h: RecordingCommandBuffer) -> u64 { h.raw }
+pub fn RecordingCommandBuffer.pool_handle(h: RecordingCommandBuffer) -> u64 { h.pool_raw }
+
+/// Executable-state linear command buffer handle. Can be submitted via `Vk.queue_submit_one`
+/// and transitions back via `Vk.reset_command_buffer`.
+pub linear struct ExecutableCommandBuffer {
+    priv raw: u64
+    priv pool_raw: u64
+}
+
+pub fn ExecutableCommandBuffer.raw_handle(h: ExecutableCommandBuffer) -> u64 { h.raw }
+pub fn ExecutableCommandBuffer.pool_handle(h: ExecutableCommandBuffer) -> u64 { h.pool_raw }
+
+/// Non-owning handle to a physical GPU owned by an `Instance`.
+@derive(Copy, Eq, Hash, Show)
+pub struct PhysicalDevice {
+    priv raw: u64
+}
+
+pub fn PhysicalDevice.raw_handle(h: PhysicalDevice) -> u64 { h.raw }
+
+/// Non-owning handle to a device queue owned by a `Device`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Queue {
+    priv raw: u64
+}
+
+pub fn Queue.raw_handle(h: Queue) -> u64 { h.raw }
