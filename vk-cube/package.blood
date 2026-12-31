@@ -1,0 +1,18 @@
+Package {
+    name: "vk_cube"
+    entry: "vk_cube.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "vk", allow_ffi: true }
+        Dep { name: "math", source: .Blood }
+        Dep {
+            name: "win"
+            source: .Git {
+                url: "https://github.com/tonis2/window.blood.git"
+                branch: "main"
+                path: "win"
+            }
+            allow_ffi: true
+        }
+    ]
+}

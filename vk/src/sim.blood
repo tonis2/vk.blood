@@ -61,6 +61,15 @@ struct SimState {
     semaphores: Map<u64, bool> = Map.new()
     pools: Map<u64, u32> = Map.new()
     cmd_buffers: Map<u64, SimCmdState> = Map.new()
+    surfaces: Map<u64, u64> = Map.new()
+    swapchains: Map<u64, Vec<u64>> = Map.new()
+    swapchain_next_idx: Map<u64, u32> = Map.new()
+    image_views: Map<u64, u64> = Map.new()
+    render_passes: Map<u64, bool> = Map.new()
+    framebuffers: Map<u64, u64> = Map.new()
+    shader_modules: Map<u64, u64> = Map.new()
+    pipeline_layouts: Map<u64, bool> = Map.new()
+    pipelines: Map<u64, bool> = Map.new()
 }
 
 priv fn alloc_id(mut s: SimState) -> u64 {
@@ -847,6 +856,548 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn live_semaphores() -> u64 { state.with { s => s.semaphores.len() } }
     fn live_command_pools() -> u64 { state.with { s => s.pools.len() } }
     fn live_command_buffers() -> u64 { state.with { s => s.cmd_buffers.len() } }
+    fn live_surfaces() -> u64 { state.with { s => s.surfaces.len() } }
+    fn live_swapchains() -> u64 { state.with { s => s.swapchains.len() } }
+    fn live_image_views() -> u64 { state.with { s => s.image_views.len() } }
+    fn live_render_passes() -> u64 { state.with { s => s.render_passes.len() } }
+    fn live_framebuffers() -> u64 { state.with { s => s.framebuffers.len() } }
+    fn live_shader_modules() -> u64 { state.with { s => s.shader_modules.len() } }
+    fn live_pipeline_layouts() -> u64 { state.with { s => s.pipeline_layouts.len() } }
+    fn live_pipelines() -> u64 { state.with { s => s.pipelines.len() } }
+
+    fn queue_submit_sync(
+        dev: Device,
+        queue: Queue,
+        exec: ExecutableCommandBuffer,
+        _wait_sem: Option<view Semaphore>,
+        _wait_stage: vk.raw.PipelineStageFlags,
+        _signal_sem: Option<view Semaphore>,
+        fence: Option<view Fence>,
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .QueueSubmit)?
+            let cb = s.cmd_buffers.get_cloned(exec.raw) ?? fail Error.InvalidHandle { kind: "CommandBuffer", id: exec.raw }
+            for copy in cb.copies {
+                let src_b = s.buffers.get_view(copy.src) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.src }
+                let src_mem_id = src_b.bound_mem
+                let src_base = src_b.bound_offset
+                let dst_b = s.buffers.get_view(copy.dst) ?? fail Error.InvalidHandle { kind: "Buffer", id: copy.dst }
+                let dst_mem_id = dst_b.bound_mem
+                let dst_base = dst_b.bound_offset
+                let src_mem = s.memories.get_cloned(src_mem_id) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: src_mem_id }
+                let slice: Vec<u8> = Vec.with_capacity(copy.size)
+                for i in 0..copy.size {
+                    slice.push(src_mem[src_base + copy.src_offset + i])
+                }
+                let dst_mem = s.memories.remove(dst_mem_id) ?? fail Error.InvalidHandle { kind: "DeviceMemory", id: dst_mem_id }
+                for i in 0..copy.size {
+                    dst_mem[dst_base + copy.dst_offset + i] = slice[i]
+                }
+                s.memories.insert(dst_mem_id, move dst_mem)
+            }
+            let fence_raw = match fence {
+                .Some(f) => {
+                    s.fences.insert(f.raw, true)
+                    f.raw
+                }
+                .None => 0u64
+            }
+            s.ops.push(.QueueSubmit { queue: queue.raw, cmd: exec.raw, fence: fence_raw })
+        }
+    }
+
+    fn get_instance_proc_addr() -> u64 { 0u64 }
+
+    fn adopt_surface(inst: Instance, raw_handle: u64) -> Surface fails { Error } {
+        state.with { mut s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            let id = if raw_handle == 0u64 { alloc_id(mut s) } else { raw_handle }
+            s.surfaces.insert(id, inst.raw)
+            s.ops.push(.AdoptSurface { instance: inst.raw, handle: id })
+            Surface { raw: id }
+        }
+    }
+
+    fn destroy_surface(_inst: Instance, move surface: Surface) {
+        let Surface { raw } = move surface
+        state.with { mut s =>
+            let _ = s.surfaces.remove(raw)
+            s.ops.push(.DestroySurface { handle: raw })
+        }
+    }
+
+    fn surface_support(inst: Instance, _pdev: PhysicalDevice, _queue_family: u32, surface: Surface) -> bool fails { Error } {
+        state.with { s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            if !s.surfaces.contains(surface.raw) {
+                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+            }
+            true
+        }
+    }
+
+    fn surface_capabilities(inst: Instance, _pdev: PhysicalDevice, surface: Surface) -> SurfaceCapabilities fails { Error } {
+        state.with { s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            if !s.surfaces.contains(surface.raw) {
+                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+            }
+            SurfaceCapabilities {
+                min_image_count: 2u32
+                max_image_count: 4u32
+                current_extent: Extent2D { width: 800u32, height: 600u32 }
+                min_image_extent: Extent2D { width: 1u32, height: 1u32 }
+                max_image_extent: Extent2D { width: 4096u32, height: 4096u32 }
+                current_transform: vk.raw.SurfaceTransformFlagsKHR { raw: 1u32 }
+                supported_composite_alpha: vk.raw.COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+                supported_usage_flags: vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+            }
+        }
+    }
+
+    fn surface_formats(inst: Instance, _pdev: PhysicalDevice, surface: Surface) -> Vec<SurfaceFormat> fails { Error } {
+        state.with { s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            if !s.surfaces.contains(surface.raw) {
+                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+            }
+            [SurfaceFormat {
+                format: vk.raw.FORMAT_B8G8R8A8_UNORM
+                color_space: vk.raw.COLOR_SPACE_SRGB_NONLINEAR_KHR
+            }]
+        }
+    }
+
+    fn surface_present_modes(inst: Instance, _pdev: PhysicalDevice, surface: Surface) -> Vec<vk.raw.PresentModeKHR> fails { Error } {
+        state.with { s =>
+            if !s.instances.contains(inst.raw) {
+                fail Error.InvalidHandle { kind: "Instance", id: inst.raw }
+            }
+            if !s.surfaces.contains(surface.raw) {
+                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+            }
+            [vk.raw.PRESENT_MODE_FIFO_KHR, vk.raw.PRESENT_MODE_MAILBOX_KHR]
+        }
+    }
+
+    fn create_swapchain(
+        dev: Device,
+        surface: Surface,
+        desc: SwapchainDesc,
+        _old_swapchain: Option<view SwapchainHandle>,
+    ) -> SwapchainHandle fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.surfaces.contains(surface.raw) {
+                fail Error.InvalidHandle { kind: "Surface", id: surface.raw }
+            }
+            maybe_fault(mut s, .CreateSwapchain)?
+            let id = alloc_id(mut s)
+            let n = if desc.min_image_count == 0u32 { 2u32 } else { desc.min_image_count }
+            let imgs: Vec<u64> = Vec.with_capacity(n.to_u64())
+            for _i in 0u32..n {
+                imgs.push(alloc_id(mut s))
+            }
+            s.swapchains.insert(id, move imgs)
+            s.swapchain_next_idx.insert(id, 0u32)
+            s.ops.push(.CreateSwapchain { device: dev.raw, handle: id, width: desc.extent.width, height: desc.extent.height })
+            SwapchainHandle { raw: id }
+        }
+    }
+
+    fn destroy_swapchain(_dev: Device, move swapchain: SwapchainHandle) {
+        let SwapchainHandle { raw } = move swapchain
+        state.with { mut s =>
+            let _ = s.swapchains.remove(raw)
+            let _ = s.swapchain_next_idx.remove(raw)
+            s.ops.push(.DestroySwapchain { handle: raw })
+        }
+    }
+
+    fn swapchain_images(dev: Device, swapchain: SwapchainHandle) -> Vec<SwapchainImage> fails { Error } {
+        state.with { s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let imgs = s.swapchains.get_view(swapchain.raw) ?? fail Error.InvalidHandle { kind: "Swapchain", id: swapchain.raw }
+            let out: Vec<SwapchainImage> = Vec.with_capacity(imgs.len())
+            for i in 0..imgs.len() {
+                out.push(SwapchainImage { raw: imgs[i] })
+            }
+            out
+        }
+    }
+
+    fn acquire_next_image(
+        dev: Device,
+        swapchain: SwapchainHandle,
+        _timeout_ns: u64,
+        signal_semaphore: Option<view Semaphore>,
+        signal_fence: Option<view Fence>,
+    ) -> AcquireResult fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let count = match s.swapchains.get_view(swapchain.raw) {
+                .Some(imgs) => imgs.len().to_u32()
+                .None => fail Error.InvalidHandle { kind: "Swapchain", id: swapchain.raw }
+            }
+            let fault_out_of_date = try {
+                maybe_fault(mut s, .AcquireNextImage)?
+                false
+            } catch {
+                Error.Driver { code } => {
+                    if code == .OutOfDateKhr {
+                        true
+                    } else {
+                        fail Error.Driver { code }
+                    }
+                }
+                other => fail other
+            }
+            if fault_out_of_date {
+                return AcquireResult { image_index: 0u32, suboptimal: false, out_of_date: true }
+            }
+            let cur = s.swapchain_next_idx.get_cloned(swapchain.raw) ?? 0u32
+            let idx = if count == 0u32 { 0u32 } else { cur % count }
+            s.swapchain_next_idx.insert(swapchain.raw, idx + 1u32)
+            if signal_semaphore is .Some(sem) {
+                s.semaphores.insert(sem.raw, true)
+            }
+            if signal_fence is .Some(f) {
+                s.fences.insert(f.raw, true)
+            }
+            s.ops.push(.AcquireNextImage { swapchain: swapchain.raw, image_index: idx })
+            AcquireResult { image_index: idx, suboptimal: false, out_of_date: false }
+        }
+    }
+
+    fn queue_present(
+        dev: Device,
+        queue: Queue,
+        swapchain: SwapchainHandle,
+        image_index: u32,
+        _wait_semaphore: Option<view Semaphore>,
+    ) -> PresentResult fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.swapchains.contains(swapchain.raw) {
+                fail Error.InvalidHandle { kind: "Swapchain", id: swapchain.raw }
+            }
+            let fault_out_of_date = try {
+                maybe_fault(mut s, .QueuePresent)?
+                false
+            } catch {
+                Error.Driver { code } => {
+                    if code == .OutOfDateKhr {
+                        true
+                    } else {
+                        fail Error.Driver { code }
+                    }
+                }
+                other => fail other
+            }
+            if fault_out_of_date {
+                return PresentResult { suboptimal: false, out_of_date: true }
+            }
+            s.ops.push(.QueuePresent { queue: queue.raw, swapchain: swapchain.raw, image_index })
+            PresentResult { suboptimal: false, out_of_date: false }
+        }
+    }
+
+    fn create_image_view(dev: Device, image: Image, _desc: ImageViewDesc) -> ImageView fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let id = alloc_id(mut s)
+            s.image_views.insert(id, image.raw)
+            s.ops.push(.CreateImageView { device: dev.raw, handle: id })
+            ImageView { raw: id }
+        }
+    }
+
+    fn create_swapchain_image_view(dev: Device, image: SwapchainImage, _desc: ImageViewDesc) -> ImageView fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let id = alloc_id(mut s)
+            s.image_views.insert(id, image.raw)
+            s.ops.push(.CreateImageView { device: dev.raw, handle: id })
+            ImageView { raw: id }
+        }
+    }
+
+    fn destroy_image_view(_dev: Device, move view: ImageView) {
+        let ImageView { raw } = move view
+        state.with { mut s =>
+            let _ = s.image_views.remove(raw)
+            s.ops.push(.DestroyImageView { handle: raw })
+        }
+    }
+
+    fn create_render_pass(dev: Device, _desc: RenderPassDesc) -> RenderPass fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            maybe_fault(mut s, .CreateRenderPass)?
+            let id = alloc_id(mut s)
+            s.render_passes.insert(id, true)
+            s.ops.push(.CreateRenderPass { device: dev.raw, handle: id })
+            RenderPass { raw: id }
+        }
+    }
+
+    fn destroy_render_pass(_dev: Device, move rp: RenderPass) {
+        let RenderPass { raw } = move rp
+        state.with { mut s =>
+            let _ = s.render_passes.remove(raw)
+            s.ops.push(.DestroyRenderPass { handle: raw })
+        }
+    }
+
+    fn create_framebuffer(
+        dev: Device,
+        rp: RenderPass,
+        color_view: ImageView,
+        _depth_view: Option<view ImageView>,
+        _desc: FramebufferDesc,
+    ) -> Framebuffer fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.render_passes.contains(rp.raw) {
+                fail Error.InvalidHandle { kind: "RenderPass", id: rp.raw }
+            }
+            if !s.image_views.contains(color_view.raw) {
+                fail Error.InvalidHandle { kind: "ImageView", id: color_view.raw }
+            }
+            let id = alloc_id(mut s)
+            s.framebuffers.insert(id, rp.raw)
+            s.ops.push(.CreateFramebuffer { device: dev.raw, handle: id })
+            Framebuffer { raw: id }
+        }
+    }
+
+    fn destroy_framebuffer(_dev: Device, move fb: Framebuffer) {
+        let Framebuffer { raw } = move fb
+        state.with { mut s =>
+            let _ = s.framebuffers.remove(raw)
+            s.ops.push(.DestroyFramebuffer { handle: raw })
+        }
+    }
+
+    fn create_shader_module(dev: Device, spirv_words: [u32]) -> ShaderModule fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if spirv_words.is_empty() {
+                fail Error.Validation { message: "empty SPIR-V shader module" }
+            }
+            let id = alloc_id(mut s)
+            s.shader_modules.insert(id, spirv_words.len())
+            s.ops.push(.CreateShaderModule { device: dev.raw, handle: id, word_count: spirv_words.len() })
+            ShaderModule { raw: id }
+        }
+    }
+
+    fn destroy_shader_module(_dev: Device, move shader: ShaderModule) {
+        let ShaderModule { raw } = move shader
+        state.with { mut s =>
+            let _ = s.shader_modules.remove(raw)
+            s.ops.push(.DestroyShaderModule { handle: raw })
+        }
+    }
+
+    fn create_pipeline_layout(dev: Device, _desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            let id = alloc_id(mut s)
+            s.pipeline_layouts.insert(id, true)
+            s.ops.push(.CreatePipelineLayout { device: dev.raw, handle: id })
+            PipelineLayout { raw: id }
+        }
+    }
+
+    fn destroy_pipeline_layout(_dev: Device, move layout: PipelineLayout) {
+        let PipelineLayout { raw } = move layout
+        state.with { mut s =>
+            let _ = s.pipeline_layouts.remove(raw)
+            s.ops.push(.DestroyPipelineLayout { handle: raw })
+        }
+    }
+
+    fn create_graphics_pipeline(
+        dev: Device,
+        rp: RenderPass,
+        layout: PipelineLayout,
+        vert_shader: ShaderModule,
+        frag_shader: ShaderModule,
+        _desc: GraphicsPipelineDesc,
+    ) -> Pipeline fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            if !s.render_passes.contains(rp.raw) {
+                fail Error.InvalidHandle { kind: "RenderPass", id: rp.raw }
+            }
+            if !s.pipeline_layouts.contains(layout.raw) {
+                fail Error.InvalidHandle { kind: "PipelineLayout", id: layout.raw }
+            }
+            if !s.shader_modules.contains(vert_shader.raw) || !s.shader_modules.contains(frag_shader.raw) {
+                fail Error.InvalidHandle { kind: "ShaderModule", id: vert_shader.raw }
+            }
+            maybe_fault(mut s, .CreateGraphicsPipeline)?
+            let id = alloc_id(mut s)
+            s.pipelines.insert(id, true)
+            s.ops.push(.CreateGraphicsPipeline { device: dev.raw, handle: id })
+            Pipeline { raw: id }
+        }
+    }
+
+    fn destroy_pipeline(_dev: Device, move pipe: Pipeline) {
+        let Pipeline { raw } = move pipe
+        state.with { mut s =>
+            let _ = s.pipelines.remove(raw)
+            s.ops.push(.DestroyPipeline { handle: raw })
+        }
+    }
+
+    fn cmd_begin_render_pass(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        rp: RenderPass,
+        fb: Framebuffer,
+        _area: Rect2DDesc,
+        _clear_color: ClearColor,
+        _clear_depth: Option<f32>,
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdBeginRenderPass { cmd: rec.raw, render_pass: rp.raw, framebuffer: fb.raw })
+        }
+    }
+
+    fn cmd_end_render_pass(dev: Device, mut rec: RecordingCommandBuffer) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdEndRenderPass { cmd: rec.raw })
+        }
+    }
+
+    fn cmd_bind_graphics_pipeline(dev: Device, mut rec: RecordingCommandBuffer, pipe: Pipeline) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdBindGraphicsPipeline { cmd: rec.raw, pipeline: pipe.raw })
+        }
+    }
+
+    fn cmd_set_viewport(dev: Device, mut rec: RecordingCommandBuffer, _vp: ViewportDesc) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdSetViewport { cmd: rec.raw })
+        }
+    }
+
+    fn cmd_set_scissor(dev: Device, mut rec: RecordingCommandBuffer, _sc: Rect2DDesc) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdSetScissor { cmd: rec.raw })
+        }
+    }
+
+    fn cmd_bind_vertex_buffer(dev: Device, mut rec: RecordingCommandBuffer, binding: u32, buf: Buffer, offset: u64) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdBindVertexBuffer { cmd: rec.raw, binding, buffer: buf.raw, offset })
+        }
+    }
+
+    fn cmd_bind_index_buffer(dev: Device, mut rec: RecordingCommandBuffer, buf: Buffer, offset: u64, _index_type: vk.raw.IndexType) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdBindIndexBuffer { cmd: rec.raw, buffer: buf.raw, offset })
+        }
+    }
+
+    fn cmd_push_constants(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        layout: PipelineLayout,
+        _stage_flags: vk.raw.ShaderStageFlags,
+        offset: u32,
+        data: [u8],
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdPushConstants { cmd: rec.raw, layout: layout.raw, offset, size: data.len().to_u32() })
+        }
+    }
+
+    fn cmd_draw(dev: Device, mut rec: RecordingCommandBuffer, vertex_count: u32, instance_count: u32, _first_vertex: u32, _first_instance: u32) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdDraw { cmd: rec.raw, vertex_count, instance_count })
+        }
+    }
+
+    fn cmd_draw_indexed(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        index_count: u32,
+        instance_count: u32,
+        _first_index: u32,
+        _vertex_offset: i32,
+        _first_instance: u32,
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error.InvalidHandle { kind: "Device", id: dev.raw }
+            }
+            s.ops.push(.CmdDrawIndexed { cmd: rec.raw, index_count, instance_count })
+        }
+    }
 
     fn inject_fault(op: SimFaultOp, err: vk.raw.VkError, skip: u32, count: u32) {
         state.with { mut s =>

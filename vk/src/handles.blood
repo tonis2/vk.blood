@@ -113,3 +113,68 @@ pub struct Queue {
 }
 
 pub fn Queue.raw_handle(h: Queue) -> u64 { h.raw }
+
+/// Owning linear Vulkan surface handle. Must be destroyed with `Vk.destroy_surface`
+/// before destroying the owning `Instance` or closing the OS window.
+pub linear struct Surface {
+    priv raw: u64
+}
+
+pub fn Surface.raw_handle(h: Surface) -> u64 { h.raw }
+
+/// Owning linear Vulkan swapchain handle. Must be destroyed with `Vk.destroy_swapchain`.
+pub linear struct SwapchainHandle {
+    priv raw: u64
+}
+
+pub fn SwapchainHandle.raw_handle(h: SwapchainHandle) -> u64 { h.raw }
+
+/// Non-owning image handle belonging to a `SwapchainHandle`.
+@derive(Copy, Eq, Hash, Show)
+pub struct SwapchainImage {
+    priv raw: u64
+}
+
+pub fn SwapchainImage.raw_handle(h: SwapchainImage) -> u64 { h.raw }
+
+/// Owning linear Vulkan image view handle. Must be destroyed with `Vk.destroy_image_view`.
+pub linear struct ImageView {
+    priv raw: u64
+}
+
+pub fn ImageView.raw_handle(h: ImageView) -> u64 { h.raw }
+
+/// Owning linear Vulkan render pass handle. Must be destroyed with `Vk.destroy_render_pass`.
+pub linear struct RenderPass {
+    priv raw: u64
+}
+
+pub fn RenderPass.raw_handle(h: RenderPass) -> u64 { h.raw }
+
+/// Owning linear Vulkan framebuffer handle. Must be destroyed with `Vk.destroy_framebuffer`.
+pub linear struct Framebuffer {
+    priv raw: u64
+}
+
+pub fn Framebuffer.raw_handle(h: Framebuffer) -> u64 { h.raw }
+
+/// Owning linear Vulkan shader module handle. Must be destroyed with `Vk.destroy_shader_module`.
+pub linear struct ShaderModule {
+    priv raw: u64
+}
+
+pub fn ShaderModule.raw_handle(h: ShaderModule) -> u64 { h.raw }
+
+/// Owning linear Vulkan pipeline layout handle. Must be destroyed with `Vk.destroy_pipeline_layout`.
+pub linear struct PipelineLayout {
+    priv raw: u64
+}
+
+pub fn PipelineLayout.raw_handle(h: PipelineLayout) -> u64 { h.raw }
+
+/// Owning linear Vulkan pipeline handle. Must be destroyed with `Vk.destroy_pipeline`.
+pub linear struct Pipeline {
+    priv raw: u64
+}
+
+pub fn Pipeline.raw_handle(h: Pipeline) -> u64 { h.raw }

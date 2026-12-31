@@ -49,6 +49,34 @@ pub enum SimOp {
     EndCommandBuffer { cmd: u64 }
     ResetCommandBuffer { cmd: u64 }
     QueueSubmit { queue: u64, cmd: u64, fence: u64 }
+    AdoptSurface { instance: u64, handle: u64 }
+    DestroySurface { handle: u64 }
+    CreateSwapchain { device: u64, handle: u64, width: u32, height: u32 }
+    DestroySwapchain { handle: u64 }
+    AcquireNextImage { swapchain: u64, image_index: u32 }
+    QueuePresent { queue: u64, swapchain: u64, image_index: u32 }
+    CreateImageView { device: u64, handle: u64 }
+    DestroyImageView { handle: u64 }
+    CreateRenderPass { device: u64, handle: u64 }
+    DestroyRenderPass { handle: u64 }
+    CreateFramebuffer { device: u64, handle: u64 }
+    DestroyFramebuffer { handle: u64 }
+    CreateShaderModule { device: u64, handle: u64, word_count: u64 }
+    DestroyShaderModule { handle: u64 }
+    CreatePipelineLayout { device: u64, handle: u64 }
+    DestroyPipelineLayout { handle: u64 }
+    CreateGraphicsPipeline { device: u64, handle: u64 }
+    DestroyPipeline { handle: u64 }
+    CmdBeginRenderPass { cmd: u64, render_pass: u64, framebuffer: u64 }
+    CmdEndRenderPass { cmd: u64 }
+    CmdBindGraphicsPipeline { cmd: u64, pipeline: u64 }
+    CmdSetViewport { cmd: u64 }
+    CmdSetScissor { cmd: u64 }
+    CmdBindVertexBuffer { cmd: u64, binding: u32, buffer: u64, offset: u64 }
+    CmdBindIndexBuffer { cmd: u64, buffer: u64, offset: u64 }
+    CmdPushConstants { cmd: u64, layout: u64, offset: u32, size: u32 }
+    CmdDraw { cmd: u64, vertex_count: u32, instance_count: u32 }
+    CmdDrawIndexed { cmd: u64, index_count: u32, instance_count: u32 }
 }
 
 /// Operations that can be fault-injected in `Vk.Sim`.
@@ -71,6 +99,11 @@ pub enum SimFaultOp {
     EndCommandBuffer
     QueueSubmit
     WaitForFence
+    CreateSwapchain
+    AcquireNextImage
+    QueuePresent
+    CreateRenderPass
+    CreateGraphicsPipeline
 }
 
 /// High-level, testable Vulkan service.
@@ -140,6 +173,109 @@ pub service Vk {
     /// If the driver fails, the underlying command buffer is freed before failing.
     fn reset_command_buffer(dev: Device, move exec: ExecutableCommandBuffer) -> CommandBuffer fails { Error }
     fn queue_submit_one(dev: Device, queue: Queue, exec: ExecutableCommandBuffer, fence: Option<view Fence>) fails { Error }
+    fn queue_submit_sync(
+        dev: Device,
+        queue: Queue,
+        exec: ExecutableCommandBuffer,
+        wait_sem: Option<view Semaphore>,
+        wait_stage: vk.raw.PipelineStageFlags,
+        signal_sem: Option<view Semaphore>,
+        fence: Option<view Fence>,
+    ) fails { Error }
+
+    fn get_instance_proc_addr() -> u64
+    fn adopt_surface(inst: Instance, raw_handle: u64) -> Surface fails { Error }
+    fn destroy_surface(inst: Instance, move surface: Surface)
+    fn surface_support(inst: Instance, pdev: PhysicalDevice, queue_family: u32, surface: Surface) -> bool fails { Error }
+    fn surface_capabilities(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> SurfaceCapabilities fails { Error }
+    fn surface_formats(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> Vec<SurfaceFormat> fails { Error }
+    fn surface_present_modes(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> Vec<vk.raw.PresentModeKHR> fails { Error }
+
+    fn create_swapchain(
+        dev: Device,
+        surface: Surface,
+        desc: SwapchainDesc,
+        old_swapchain: Option<view SwapchainHandle>,
+    ) -> SwapchainHandle fails { Error }
+    fn destroy_swapchain(dev: Device, move swapchain: SwapchainHandle)
+    fn swapchain_images(dev: Device, swapchain: SwapchainHandle) -> Vec<SwapchainImage> fails { Error }
+    fn acquire_next_image(
+        dev: Device,
+        swapchain: SwapchainHandle,
+        timeout_ns: u64,
+        signal_semaphore: Option<view Semaphore>,
+        signal_fence: Option<view Fence>,
+    ) -> AcquireResult fails { Error }
+    fn queue_present(
+        dev: Device,
+        queue: Queue,
+        swapchain: SwapchainHandle,
+        image_index: u32,
+        wait_semaphore: Option<view Semaphore>,
+    ) -> PresentResult fails { Error }
+
+    fn create_image_view(dev: Device, image: Image, desc: ImageViewDesc) -> ImageView fails { Error }
+    fn create_swapchain_image_view(dev: Device, image: SwapchainImage, desc: ImageViewDesc) -> ImageView fails { Error }
+    fn destroy_image_view(dev: Device, move view: ImageView)
+
+    fn create_render_pass(dev: Device, desc: RenderPassDesc) -> RenderPass fails { Error }
+    fn destroy_render_pass(dev: Device, move rp: RenderPass)
+    fn create_framebuffer(
+        dev: Device,
+        rp: RenderPass,
+        color_view: ImageView,
+        depth_view: Option<view ImageView>,
+        desc: FramebufferDesc,
+    ) -> Framebuffer fails { Error }
+    fn destroy_framebuffer(dev: Device, move fb: Framebuffer)
+
+    fn create_shader_module(dev: Device, spirv_words: [u32]) -> ShaderModule fails { Error }
+    fn destroy_shader_module(dev: Device, move shader: ShaderModule)
+    fn create_pipeline_layout(dev: Device, desc: PipelineLayoutDesc) -> PipelineLayout fails { Error }
+    fn destroy_pipeline_layout(dev: Device, move layout: PipelineLayout)
+    fn create_graphics_pipeline(
+        dev: Device,
+        rp: RenderPass,
+        layout: PipelineLayout,
+        vert_shader: ShaderModule,
+        frag_shader: ShaderModule,
+        desc: GraphicsPipelineDesc,
+    ) -> Pipeline fails { Error }
+    fn destroy_pipeline(dev: Device, move pipe: Pipeline)
+
+    fn cmd_begin_render_pass(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        rp: RenderPass,
+        fb: Framebuffer,
+        area: Rect2DDesc,
+        clear_color: ClearColor,
+        clear_depth: Option<f32>,
+    ) fails { Error }
+    fn cmd_end_render_pass(dev: Device, mut rec: RecordingCommandBuffer) fails { Error }
+    fn cmd_bind_graphics_pipeline(dev: Device, mut rec: RecordingCommandBuffer, pipe: Pipeline) fails { Error }
+    fn cmd_set_viewport(dev: Device, mut rec: RecordingCommandBuffer, vp: ViewportDesc) fails { Error }
+    fn cmd_set_scissor(dev: Device, mut rec: RecordingCommandBuffer, sc: Rect2DDesc) fails { Error }
+    fn cmd_bind_vertex_buffer(dev: Device, mut rec: RecordingCommandBuffer, binding: u32, buf: Buffer, offset: u64) fails { Error }
+    fn cmd_bind_index_buffer(dev: Device, mut rec: RecordingCommandBuffer, buf: Buffer, offset: u64, index_type: vk.raw.IndexType) fails { Error }
+    fn cmd_push_constants(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        layout: PipelineLayout,
+        stage_flags: vk.raw.ShaderStageFlags,
+        offset: u32,
+        data: [u8],
+    ) fails { Error }
+    fn cmd_draw(dev: Device, mut rec: RecordingCommandBuffer, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32) fails { Error }
+    fn cmd_draw_indexed(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        first_instance: u32,
+    ) fails { Error }
 }
 
 /// Inspection and fault-injection service exposed by `Vk.Sim`.
@@ -157,6 +293,14 @@ pub service VkSimTape {
     fn live_semaphores() -> u64
     fn live_command_pools() -> u64
     fn live_command_buffers() -> u64
+    fn live_surfaces() -> u64
+    fn live_swapchains() -> u64
+    fn live_image_views() -> u64
+    fn live_render_passes() -> u64
+    fn live_framebuffers() -> u64
+    fn live_shader_modules() -> u64
+    fn live_pipeline_layouts() -> u64
+    fn live_pipelines() -> u64
     fn inject_fault(op: SimFaultOp, err: vk.raw.VkError, skip: u32, count: u32)
     fn add_mock_device(info: PhysicalDeviceInfo, queues: Vec<QueueFamilyInfo>, mem: MemoryProperties)
     fn reset_mock_devices()

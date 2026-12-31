@@ -197,3 +197,178 @@ pub fn format_api_version(version: u32) -> str {
     let patch = vk.raw.api_version_patch(version)
     "$major.$minor.$patch"
 }
+
+/// 2D unsigned extent in pixels.
+@derive(Copy, Eq, Show)
+pub struct Extent2D {
+    pub width: u32 = 0u32
+    pub height: u32 = 0u32
+}
+
+/// Surface format and color space pair.
+@derive(Copy, Eq, Show)
+pub struct SurfaceFormat {
+    pub format: vk.raw.Format = vk.raw.FORMAT_B8G8R8A8_UNORM
+    pub color_space: vk.raw.ColorSpaceKHR = vk.raw.COLOR_SPACE_SRGB_NONLINEAR_KHR
+}
+
+/// Surface capabilities returned for a physical device and surface.
+@derive(Copy, Eq, Show)
+pub struct SurfaceCapabilities {
+    pub min_image_count: u32 = 0u32
+    pub max_image_count: u32 = 0u32
+    pub current_extent: Extent2D = Extent2D {}
+    pub min_image_extent: Extent2D = Extent2D {}
+    pub max_image_extent: Extent2D = Extent2D {}
+    pub current_transform: vk.raw.SurfaceTransformFlagsKHR = vk.raw.SurfaceTransformFlagsKHR { raw: 0u32 }
+    pub supported_composite_alpha: vk.raw.CompositeAlphaFlagsKHR = vk.raw.CompositeAlphaFlagsKHR { raw: 0u32 }
+    pub supported_usage_flags: vk.raw.ImageUsageFlags = vk.raw.ImageUsageFlags { raw: 0u32 }
+}
+
+/// Descriptor for creating a swapchain.
+@derive(Copy)
+pub struct SwapchainDesc {
+    pub min_image_count: u32 = 2u32
+    pub format: vk.raw.Format = vk.raw.FORMAT_B8G8R8A8_UNORM
+    pub color_space: vk.raw.ColorSpaceKHR = vk.raw.COLOR_SPACE_SRGB_NONLINEAR_KHR
+    pub extent: Extent2D = Extent2D {}
+    pub image_usage: vk.raw.ImageUsageFlags = vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    pub pre_transform: vk.raw.SurfaceTransformFlagsKHR = vk.raw.SurfaceTransformFlagsKHR { raw: 1u32 }
+    pub composite_alpha: vk.raw.CompositeAlphaFlagsKHR = vk.raw.COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    pub present_mode: vk.raw.PresentModeKHR = vk.raw.PRESENT_MODE_FIFO_KHR
+    pub clipped: bool = true
+}
+
+/// Outcome of `Vk.acquire_next_image`.
+@derive(Copy, Eq, Show)
+pub struct AcquireResult {
+    pub image_index: u32 = 0u32
+    pub suboptimal: bool = false
+    pub out_of_date: bool = false
+}
+
+/// Outcome of `Vk.queue_present`.
+@derive(Copy, Eq, Show)
+pub struct PresentResult {
+    pub suboptimal: bool = false
+    pub out_of_date: bool = false
+}
+
+/// Descriptor for creating an `ImageView`.
+@derive(Copy)
+pub struct ImageViewDesc {
+    pub format: vk.raw.Format = vk.raw.FORMAT_B8G8R8A8_UNORM
+    pub aspect_mask: vk.raw.ImageAspectFlags = vk.raw.IMAGE_ASPECT_COLOR_BIT
+    pub view_type: vk.raw.ImageViewType = vk.raw.IMAGE_VIEW_TYPE_2D
+    pub mip_levels: u32 = 1u32
+    pub array_layers: u32 = 1u32
+}
+
+/// Color attachment configuration for a single-subpass render pass.
+@derive(Copy)
+pub struct ColorAttachmentDesc {
+    pub format: vk.raw.Format = vk.raw.FORMAT_B8G8R8A8_UNORM
+    pub load_op: vk.raw.AttachmentLoadOp = vk.raw.ATTACHMENT_LOAD_OP_CLEAR
+    pub store_op: vk.raw.AttachmentStoreOp = vk.raw.ATTACHMENT_STORE_OP_STORE
+    pub initial_layout: vk.raw.ImageLayout = vk.raw.IMAGE_LAYOUT_UNDEFINED
+    pub final_layout: vk.raw.ImageLayout = vk.raw.IMAGE_LAYOUT_PRESENT_SRC_KHR
+}
+
+/// Descriptor for creating a single-subpass `RenderPass`.
+@derive(Copy)
+pub struct RenderPassDesc {
+    pub color_attachment: ColorAttachmentDesc = ColorAttachmentDesc {}
+    pub depth_format: Option<vk.raw.Format> = .None
+}
+
+/// Descriptor for creating a `Framebuffer`.
+@derive(Copy)
+pub struct FramebufferDesc {
+    pub width: u32 = 0u32
+    pub height: u32 = 0u32
+    pub layers: u32 = 1u32
+}
+
+/// Push constant range entry for a `PipelineLayout`.
+@derive(Copy)
+pub struct PushConstantRangeDesc {
+    pub stage_flags: vk.raw.ShaderStageFlags = vk.raw.SHADER_STAGE_VERTEX_BIT
+    pub offset: u32 = 0u32
+    pub size: u32 = 0u32
+}
+
+/// Descriptor for creating a `PipelineLayout`.
+pub struct PipelineLayoutDesc {
+    pub push_constants: Vec<PushConstantRangeDesc> = []
+}
+
+/// Vertex buffer binding layout entry.
+@derive(Copy)
+pub struct VertexBindingDesc {
+    pub binding: u32 = 0u32
+    pub stride: u32 = 0u32
+    pub input_rate: vk.raw.VertexInputRate = vk.raw.VERTEX_INPUT_RATE_VERTEX
+}
+
+/// Vertex attribute layout entry.
+@derive(Copy)
+pub struct VertexAttributeDesc {
+    pub location: u32 = 0u32
+    pub binding: u32 = 0u32
+    pub format: vk.raw.Format = vk.raw.FORMAT_R32G32B32_SFLOAT
+    pub offset: u32 = 0u32
+}
+
+/// Descriptor for creating a graphics `Pipeline` with dynamic viewport and scissor.
+pub struct GraphicsPipelineDesc {
+    pub vertex_entry: str = "main"
+    pub fragment_entry: str = "main"
+    pub vertex_bindings: Vec<VertexBindingDesc> = []
+    pub vertex_attributes: Vec<VertexAttributeDesc> = []
+    pub topology: vk.raw.PrimitiveTopology = vk.raw.PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+    pub polygon_mode: vk.raw.PolygonMode = vk.raw.POLYGON_MODE_FILL
+    pub cull_mode: vk.raw.CullModeFlags = vk.raw.CULL_MODE_BACK_BIT
+    pub front_face: vk.raw.FrontFace = vk.raw.FRONT_FACE_COUNTER_CLOCKWISE
+    pub depth_test: bool = false
+    pub depth_write: bool = false
+    pub depth_compare_op: vk.raw.CompareOp = vk.raw.CompareOp { raw: 1i32 }
+    pub blend_enable: bool = false
+}
+
+/// RGBA float clear color.
+@derive(Copy, Show)
+pub struct ClearColor {
+    pub r: f32 = 0.0f32
+    pub g: f32 = 0.0f32
+    pub b: f32 = 0.0f32
+    pub a: f32 = 1.0f32
+}
+
+/// Dynamic viewport description.
+@derive(Copy, Show)
+pub struct ViewportDesc {
+    pub x: f32 = 0.0f32
+    pub y: f32 = 0.0f32
+    pub width: f32 = 0.0f32
+    pub height: f32 = 0.0f32
+    pub min_depth: f32 = 0.0f32
+    pub max_depth: f32 = 1.0f32
+}
+
+/// 2D rectangle with signed offset and unsigned extent.
+@derive(Copy, Eq, Show)
+pub struct Rect2DDesc {
+    pub x: i32 = 0i32
+    pub y: i32 = 0i32
+    pub width: u32 = 0u32
+    pub height: u32 = 0u32
+}
+
+/// Result of selecting a physical device and queue families for presentation.
+@derive(Copy, Eq, Show)
+pub struct DeviceSelection {
+    pub pdev: PhysicalDevice
+    pub graphics_family: u32 = 0u32
+    pub present_family: u32 = 0u32
+    pub transfer_family: u32 = 0u32
+}

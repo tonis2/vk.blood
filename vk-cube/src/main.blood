@@ -1,0 +1,444 @@
+namespace vk_cube
+
+priv fn push_f32(mut out: Vec<u8>, v: f32) {
+    let bits = v.to_bits()
+    out.push((bits & 0xffu32).to_u8())
+    out.push(((bits >> 8u32) & 0xffu32).to_u8())
+    out.push(((bits >> 16u32) & 0xffu32).to_u8())
+    out.push(((bits >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn push_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xffu16).to_u8())
+    out.push(((v >> 8u16) & 0xffu16).to_u8())
+}
+
+priv fn push_vert(mut out: Vec<u8>, x: f32, y: f32, z: f32, r: f32, g: f32, b: f32, a: f32) {
+    push_f32(mut out, x)
+    push_f32(mut out, y)
+    push_f32(mut out, z)
+    push_f32(mut out, r)
+    push_f32(mut out, g)
+    push_f32(mut out, b)
+    push_f32(mut out, a)
+}
+
+/// 24 vertices (6 faces x 4 vertices), 28 bytes each: vec3 pos + vec4 color.
+priv fn build_cube_vertices() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(24u64 * 28u64)
+    // Front (+Z): red
+    push_vert(mut out, -1.0f32, -1.0f32,  1.0f32, 1.0f32, 0.2f32, 0.2f32, 1.0f32)
+    push_vert(mut out,  1.0f32, -1.0f32,  1.0f32, 1.0f32, 0.2f32, 0.2f32, 1.0f32)
+    push_vert(mut out,  1.0f32,  1.0f32,  1.0f32, 1.0f32, 0.2f32, 0.2f32, 1.0f32)
+    push_vert(mut out, -1.0f32,  1.0f32,  1.0f32, 1.0f32, 0.2f32, 0.2f32, 1.0f32)
+    // Back (-Z): warm white
+    push_vert(mut out, -1.0f32, -1.0f32, -1.0f32, 0.95f32, 0.95f32, 0.92f32, 1.0f32)
+    push_vert(mut out, -1.0f32,  1.0f32, -1.0f32, 0.95f32, 0.95f32, 0.92f32, 1.0f32)
+    push_vert(mut out,  1.0f32,  1.0f32, -1.0f32, 0.95f32, 0.95f32, 0.92f32, 1.0f32)
+    push_vert(mut out,  1.0f32, -1.0f32, -1.0f32, 0.95f32, 0.95f32, 0.92f32, 1.0f32)
+    // Top (+Y): sky blue
+    push_vert(mut out, -1.0f32,  1.0f32, -1.0f32, 0.45f32, 0.72f32, 1.0f32, 1.0f32)
+    push_vert(mut out, -1.0f32,  1.0f32,  1.0f32, 0.45f32, 0.72f32, 1.0f32, 1.0f32)
+    push_vert(mut out,  1.0f32,  1.0f32,  1.0f32, 0.45f32, 0.72f32, 1.0f32, 1.0f32)
+    push_vert(mut out,  1.0f32,  1.0f32, -1.0f32, 0.45f32, 0.72f32, 1.0f32, 1.0f32)
+    // Bottom (-Y): cyan
+    push_vert(mut out, -1.0f32, -1.0f32, -1.0f32, 0.1f32, 0.85f32, 0.85f32, 1.0f32)
+    push_vert(mut out,  1.0f32, -1.0f32, -1.0f32, 0.1f32, 0.85f32, 0.85f32, 1.0f32)
+    push_vert(mut out,  1.0f32, -1.0f32,  1.0f32, 0.1f32, 0.85f32, 0.85f32, 1.0f32)
+    push_vert(mut out, -1.0f32, -1.0f32,  1.0f32, 0.1f32, 0.85f32, 0.85f32, 1.0f32)
+    // Right (+X): emerald green
+    push_vert(mut out,  1.0f32, -1.0f32, -1.0f32, 0.2f32, 0.88f32, 0.35f32, 1.0f32)
+    push_vert(mut out,  1.0f32,  1.0f32, -1.0f32, 0.2f32, 0.88f32, 0.35f32, 1.0f32)
+    push_vert(mut out,  1.0f32,  1.0f32,  1.0f32, 0.2f32, 0.88f32, 0.35f32, 1.0f32)
+    push_vert(mut out,  1.0f32, -1.0f32,  1.0f32, 0.2f32, 0.88f32, 0.35f32, 1.0f32)
+    // Left (-X): amber/gold
+    push_vert(mut out, -1.0f32, -1.0f32, -1.0f32, 0.95f32, 0.72f32, 0.15f32, 1.0f32)
+    push_vert(mut out, -1.0f32, -1.0f32,  1.0f32, 0.95f32, 0.72f32, 0.15f32, 1.0f32)
+    push_vert(mut out, -1.0f32,  1.0f32,  1.0f32, 0.95f32, 0.72f32, 0.15f32, 1.0f32)
+    push_vert(mut out, -1.0f32,  1.0f32, -1.0f32, 0.95f32, 0.72f32, 0.15f32, 1.0f32)
+    out
+}
+
+/// 36 uint16 triangle indices (6 faces x 2 triangles).
+priv fn build_cube_indices() -> Vec<u8> {
+    let idx: Vec<u16> = [
+        0u16, 1u16, 2u16, 0u16, 2u16, 3u16,
+        4u16, 5u16, 6u16, 4u16, 6u16, 7u16,
+        8u16, 9u16, 10u16, 8u16, 10u16, 11u16,
+        12u16, 13u16, 14u16, 12u16, 14u16, 15u16,
+        16u16, 17u16, 18u16, 16u16, 18u16, 19u16,
+        20u16, 21u16, 22u16, 20u16, 22u16, 23u16,
+    ]
+    let out: Vec<u8> = Vec.with_capacity(idx.len() * 2u64)
+    for v in idx {
+        push_u16(mut out, v)
+    }
+    out
+}
+
+priv fn parse_max_frames(args: Vec<str>) -> u64 {
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--frames" && i + 1u64 < args.len() {
+            let parsed = std.num.parse_u64(args[i + 1u64]) catch {
+                std.Malformed { .. } => 0u64
+                std.Overflow { .. } => 0u64
+            }
+            return parsed
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+priv fn destroy_sc_slot(dev: vk.Device, move slot: Vec<vk.Swapchain>) needs { vk.Vk } {
+    if slot.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let sc = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            vk.Swapchain.destroy(dev, move sc)
+        }
+        destroy_sc_slot(dev, move non_empty)
+    }
+}
+
+priv fn take_sc(mut slot: Vec<vk.Swapchain>) -> vk.Swapchain fails { vk.Error } {
+    slot.pop_linear() catch {
+        std.NotFound { .. } => fail vk.Error.InvalidHandle { kind: "Swapchain", id: 0u64 }
+    }
+}
+
+priv fn wait_idle_best_effort(dev: vk.Device) needs { vk.Vk } {
+    match try vk.Vk.device_wait_idle(dev) {
+        .Ok(_) => ()
+        .Err(_) => ()
+    }
+}
+
+priv fn destroy_exec_slot(dev: vk.Device, pool: vk.CommandPool, move slot: Vec<vk.ExecutableCommandBuffer>) needs { vk.Vk } {
+    if slot.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let exec = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            if (try vk.Vk.reset_command_buffer(dev, move exec)) is .Ok(cb) {
+                vk.Vk.free_command_buffer(dev, pool, move cb)
+            }
+        }
+        destroy_exec_slot(dev, pool, move non_empty)
+    }
+}
+
+priv fn take_or_alloc_cmd(dev: vk.Device, pool: vk.CommandPool, mut slot: Vec<vk.ExecutableCommandBuffer>) -> vk.CommandBuffer needs { vk.Vk } fails { vk.Error } {
+    if !slot.is_empty_linear() {
+        let prev = slot.pop_linear() catch {
+            std.NotFound { .. } => return vk.Vk.allocate_command_buffer(dev, pool)?
+        }
+        vk.Vk.reset_command_buffer(dev, move prev)?
+    } else {
+        vk.Vk.allocate_command_buffer(dev, pool)?
+    }
+}
+
+priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio } fails { win.Error, vk.Error, std.sys.IoError } {
+    let window = win.WindowHost.open(win.WindowDesc {
+        title: "Blood Vulkan Cube"
+        width: 800i32
+        height: 600i32
+        backend: .Auto
+    })?
+    defer win.WindowHost.close(move window)
+
+    let backend = win.WindowHost.backend(window)?
+    let inst_exts = backend.required_vk_extensions()
+    let init_state = win.WindowHost.poll(window, false)?
+
+    let inst = vk.Vk.create_instance(vk.InstanceDesc {
+        app: vk.ApplicationDesc { name: "Blood Vulkan Cube" }
+        extensions: inst_exts
+    })?
+    defer vk.Vk.destroy_instance(move inst)
+
+    let gipa = vk.Vk.get_instance_proc_addr()
+    let raw_surf = win.WindowHost.create_vk_surface(window, inst.raw_handle(), gipa)?
+    let surface = vk.Vk.adopt_surface(inst, raw_surf.raw)?
+    defer vk.Vk.destroy_surface(inst, move surface)
+
+    let dev_exts: Vec<str> = ["VK_KHR_swapchain"]
+    let picked = vk.select_physical_device_for_surface(inst, surface, dev_exts)?
+    let sel = picked.0
+    let pinfo = picked.1
+    let mp = vk.Vk.memory_properties(inst, sel.pdev)?
+
+    let dev = vk.Vk.create_device(inst, sel.pdev, vk.DeviceDesc {
+        queues: [vk.QueueRequest { family_index: sel.graphics_family, priorities: [1.0] }]
+        extensions: dev_exts
+    })?
+    defer vk.Vk.destroy_device(move dev)
+
+    let queue = vk.Vk.get_device_queue(dev, sel.graphics_family, 0u32)?
+    std.sys.Stdio.write_out(
+        "vk-cube: backend=$backend GPU=\"${pinfo.name}\" initial=${init_state.physical_width()}x${init_state.physical_height()}\n"
+    )?
+
+    let init_w = if init_state.physical_width() > 0u32 { init_state.physical_width() } else { 800u32 }
+    let init_h = if init_state.physical_height() > 0u32 { init_state.physical_height() } else { 600u32 }
+    let sc_slot: Vec<vk.Swapchain> = Vec.new_linear()
+    defer destroy_sc_slot(dev, move sc_slot)
+
+    let sc_init = vk.Swapchain.create(
+        inst, sel.pdev, dev, surface, init_w, init_h, .None,
+        vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+        vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    )?
+    let sc_fmt = sc_init.format().format
+    let sc_img_count = sc_init.image_count()
+    let ext0 = sc_init.extent()
+    sc_slot.push_linear(move sc_init)
+
+    let rp = vk.Vk.create_render_pass(dev, vk.RenderPassDesc {
+        color_attachment: vk.ColorAttachmentDesc { format: sc_fmt }
+    })?
+    defer vk.Vk.destroy_render_pass(dev, move rp)
+    let sc_unbuilt = take_sc(mut sc_slot)?
+    let sc_built = vk.Swapchain.build_framebuffers(move sc_unbuilt, dev, rp)?
+    sc_slot.push_linear(move sc_built)
+
+    let fs = vk.FrameSync.create(dev, 2u32, sc_img_count)?
+    defer vk.FrameSync.destroy(dev, move fs)
+
+    let pool = vk.Vk.create_command_pool(dev, vk.CommandPoolDesc {
+        queue_family_index: sel.graphics_family
+        flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    })?
+    defer vk.Vk.destroy_command_pool(dev, move pool)
+    let cmd_slot_0: Vec<vk.ExecutableCommandBuffer> = Vec.new_linear()
+    defer destroy_exec_slot(dev, pool, move cmd_slot_0)
+    let cmd_slot_1: Vec<vk.ExecutableCommandBuffer> = Vec.new_linear()
+    defer destroy_exec_slot(dev, pool, move cmd_slot_1)
+
+    let alloc = vk.MemoryAllocator.open(dev, vk.MemoryAllocatorConfig {
+        mem_props: mp
+        transfer_queue: queue
+        transfer_queue_family: sel.graphics_family
+        default_page_size: 1_048_576u64
+        frames_in_flight: 2u32
+    })?
+    defer vk.MemoryAllocator.destroy(dev, move alloc)
+
+    let verts = build_cube_vertices()
+    let indices = build_cube_indices()
+    let vb = alloc.new_buffer(dev, vk.raw.BUFFER_USAGE_VERTEX_BUFFER_BIT, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, verts.len(), .Some(verts))?
+    defer alloc.free_buffer(dev, move vb)
+    let ib = alloc.new_buffer(dev, vk.raw.BUFFER_USAGE_INDEX_BUFFER_BIT, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, indices.len(), .Some(indices))?
+    defer alloc.free_buffer(dev, move ib)
+
+    let vert_mod = vk.Vk.create_shader_module(dev, vertex_spirv())?
+    defer vk.Vk.destroy_shader_module(dev, move vert_mod)
+    let frag_mod = vk.Vk.create_shader_module(dev, fragment_spirv())?
+    defer vk.Vk.destroy_shader_module(dev, move frag_mod)
+
+    let layout = vk.Vk.create_pipeline_layout(dev, vk.PipelineLayoutDesc {
+        push_constants: [vk.PushConstantRangeDesc {
+            stage_flags: vk.raw.SHADER_STAGE_VERTEX_BIT
+            offset: 0u32
+            size: 64u32
+        }]
+    })?
+    defer vk.Vk.destroy_pipeline_layout(dev, move layout)
+
+    let pipe = vk.Vk.create_graphics_pipeline(dev, rp, layout, vert_mod, frag_mod, vk.GraphicsPipelineDesc {
+        vertex_entry: "main"
+        fragment_entry: "main"
+        vertex_bindings: [vk.VertexBindingDesc { binding: 0u32, stride: 28u32 }]
+        vertex_attributes: [
+            vk.VertexAttributeDesc { location: 0u32, binding: 0u32, format: vk.raw.FORMAT_R32G32B32_SFLOAT, offset: 0u32 },
+            vk.VertexAttributeDesc { location: 1u32, binding: 0u32, format: vk.raw.FORMAT_R32G32B32A32_SFLOAT, offset: 12u32 },
+        ]
+        cull_mode: vk.raw.CULL_MODE_BACK_BIT
+        front_face: vk.raw.FRONT_FACE_COUNTER_CLOCKWISE
+    })?
+    defer vk.Vk.destroy_pipeline(dev, move pipe)
+    defer wait_idle_best_effort(dev)
+
+    let cam = OrbitCamera { aspect: ext0.width.to_f32() / ext0.height.to_f32() }
+    let spin: f32 = 0.0f32
+    let rendered: u64 = 0u64
+
+    while max_frames == 0u64 || rendered < max_frames {
+        let st = win.WindowHost.poll(window, false)?
+        if st.should_close || st.is_pressed(.Escape) {
+            break
+        }
+        if st.is_pressed(.LeftMouse) {
+            cam.rotate(-st.mouse_delta.x, -st.mouse_delta.y)
+        }
+        if st.scroll.y != 0.0f32 {
+            cam.zoom(st.scroll.y)
+        }
+
+        let pw = st.physical_width()
+        let ph = st.physical_height()
+        if pw == 0u32 || ph == 0u32 {
+            continue
+        }
+
+        let cur_ext = sc_slot.view_linear()[0].extent()
+        if pw != cur_ext.width || ph != cur_ext.height {
+            let old = take_sc(mut sc_slot)?
+            let fresh = vk.Swapchain.recreate(move old, inst, sel.pdev, dev, surface, pw, ph, rp)?
+            let ne = fresh.extent()
+            sc_slot.push_linear(move fresh)
+            cam.set_aspect(ne.width.to_f32(), ne.height.to_f32())
+        }
+
+        let slot = fs.frame_index()
+        let acq = fs.acquire(dev, sc_slot.view_linear()[0].handle())?
+        if acq.out_of_date {
+            let old = take_sc(mut sc_slot)?
+            let fresh = vk.Swapchain.recreate(move old, inst, sel.pdev, dev, surface, pw, ph, rp)?
+            let ne = fresh.extent()
+            sc_slot.push_linear(move fresh)
+            cam.set_aspect(ne.width.to_f32(), ne.height.to_f32())
+            continue
+        }
+
+        let ext = sc_slot.view_linear()[0].extent()
+        cam.set_aspect(ext.width.to_f32(), ext.height.to_f32())
+        let mvp_bytes = mat4_to_bytes(cam.mvp_matrix(spin))
+        spin += 0.018f32
+
+        let cmd = if slot == 0u32 {
+            take_or_alloc_cmd(dev, pool, mut cmd_slot_0)?
+        } else {
+            take_or_alloc_cmd(dev, pool, mut cmd_slot_1)?
+        }
+        let rec = vk.Vk.begin_command_buffer(dev, move cmd, true)?
+        let clear = vk.ClearColor { r: 0.07f32, g: 0.08f32, b: 0.11f32, a: 1.0f32 }
+        let area = vk.Rect2DDesc { width: ext.width, height: ext.height }
+        let vp = vk.ViewportDesc { width: ext.width.to_f32(), height: ext.height.to_f32() }
+
+        try {
+            vk.Vk.cmd_begin_render_pass(dev, mut rec, rp, sc_slot.view_linear()[0].framebuffer(acq.image_index), area, clear, .None)?
+            vk.Vk.cmd_bind_graphics_pipeline(dev, mut rec, pipe)?
+            vk.Vk.cmd_set_viewport(dev, mut rec, vp)?
+            vk.Vk.cmd_set_scissor(dev, mut rec, area)?
+            vk.Vk.cmd_push_constants(dev, mut rec, layout, vk.raw.SHADER_STAGE_VERTEX_BIT, 0u32, mvp_bytes)?
+            vk.Vk.cmd_bind_vertex_buffer(dev, mut rec, 0u32, vb.buffer, 0u64)?
+            vk.Vk.cmd_bind_index_buffer(dev, mut rec, ib.buffer, 0u64, vk.raw.INDEX_TYPE_UINT16)?
+            vk.Vk.cmd_draw_indexed(dev, mut rec, 36u32, 1u32, 0u32, 0i32, 0u32)?
+            vk.Vk.cmd_end_render_pass(dev, mut rec)?
+        } catch {
+            e => {
+                if (try {
+                    let ex = vk.Vk.end_command_buffer(dev, move rec)?
+                    let cb = vk.Vk.reset_command_buffer(dev, move ex)?
+                    vk.Vk.free_command_buffer(dev, pool, move cb)
+                    true
+                } catch {
+                    vk.Error.LoaderNotFound | vk.Error.SymbolNotFound { .. } | vk.Error.Driver { .. }
+                    | vk.Error.InvalidHandle { .. } | vk.Error.Validation { .. }
+                    | vk.Error.NotSupported { .. } | vk.Error.Utf8Malformed
+                    | vk.Error.BufferOverflow | vk.Error.AllocationNoRoom => false
+                }) {}
+                fail e
+            }
+        }
+
+        let exec = vk.Vk.end_command_buffer(dev, move rec)?
+        let pr_res = try fs.submit_and_present(dev, queue, sc_slot.view_linear()[0].handle(), acq.image_index, exec)
+        if slot == 0u32 {
+            cmd_slot_0.push_linear(move exec)
+        } else {
+            cmd_slot_1.push_linear(move exec)
+        }
+        let pr = pr_res?
+        alloc.sync(dev, false)
+
+        rendered += 1u64
+        if pr.out_of_date || pr.suboptimal {
+            let old = take_sc(mut sc_slot)?
+            let fresh = vk.Swapchain.recreate(move old, inst, sel.pdev, dev, surface, pw, ph, rp)?
+            let ne = fresh.extent()
+            sc_slot.push_linear(move fresh)
+            cam.set_aspect(ne.width.to_f32(), ne.height.to_f32())
+        }
+    }
+
+    vk.Vk.device_wait_idle(dev)?
+    std.sys.Stdio.write_out("vk-cube: rendered and presented $rendered frame(s)\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let max_frames = parse_max_frames(std.os.args())
+    try {
+        provide { win.WinShim, win.WindowHost.Live } {
+            provide { std.Unsafe, vk.VkShim, vk.raw.VkIndirect, vk.Vk.Live(vk.default_loader_paths()) } {
+                run_cube(max_frames)?
+                0
+            }
+        }
+    } catch {
+        win.Error.InitFailed { message } => {
+            std.sys.Stdio.eprintln("vk_cube window init failed: $message")
+            1
+        }
+        win.Error.BackendUnavailable { backend } => {
+            std.sys.Stdio.eprintln("vk_cube window backend unavailable: $backend")
+            1
+        }
+        win.Error.InvalidHandle { id } => {
+            std.sys.Stdio.eprintln("vk_cube invalid window handle: $id")
+            1
+        }
+        win.Error.SurfaceFailed { message } => {
+            std.sys.Stdio.eprintln("vk_cube surface failed: $message")
+            1
+        }
+        win.Error.NotSupported { feature } => {
+            std.sys.Stdio.eprintln("vk_cube window unsupported: $feature")
+            1
+        }
+        win.Error.Utf8Malformed => {
+            std.sys.Stdio.eprintln("vk_cube window malformed UTF-8")
+            1
+        }
+        vk.Error.LoaderNotFound => {
+            std.sys.Stdio.eprintln("vk_cube: Vulkan loader not found")
+            1
+        }
+        vk.Error.SymbolNotFound(name) => {
+            std.sys.Stdio.eprintln("vk_cube: missing Vulkan symbol $name")
+            1
+        }
+        vk.Error.Driver(code) => {
+            std.sys.Stdio.eprintln("vk_cube: Vulkan driver error $code")
+            1
+        }
+        vk.Error.InvalidHandle { kind, id } => {
+            std.sys.Stdio.eprintln("vk_cube: invalid $kind handle $id")
+            1
+        }
+        vk.Error.Validation(message) => {
+            std.sys.Stdio.eprintln("vk_cube: validation error: $message")
+            1
+        }
+        vk.Error.NotSupported(feature) => {
+            std.sys.Stdio.eprintln("vk_cube: not supported: $feature")
+            1
+        }
+        vk.Error.Utf8Malformed => {
+            std.sys.Stdio.eprintln("vk_cube: malformed UTF-8")
+            1
+        }
+        vk.Error.BufferOverflow => {
+            std.sys.Stdio.eprintln("vk_cube: buffer overflow")
+            1
+        }
+        vk.Error.AllocationNoRoom => {
+            std.sys.Stdio.eprintln("vk_cube: allocation has no room")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("vk_cube: I/O error $kind ($path)")
+            1
+        }
+    }
+}

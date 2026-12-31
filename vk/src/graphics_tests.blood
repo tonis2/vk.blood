@@ -1,0 +1,274 @@
+namespace vk
+
+priv fn assert_all_sim_gfx_handles_freed() needs { VkSimTape } {
+    assert VkSimTape.live_instances() == 0u64
+    assert VkSimTape.live_devices() == 0u64
+    assert VkSimTape.live_buffers() == 0u64
+    assert VkSimTape.live_images() == 0u64
+    assert VkSimTape.live_memories() == 0u64
+    assert VkSimTape.mapped_memories() == 0u64
+    assert VkSimTape.live_fences() == 0u64
+    assert VkSimTape.live_semaphores() == 0u64
+    assert VkSimTape.live_command_pools() == 0u64
+    assert VkSimTape.live_command_buffers() == 0u64
+    assert VkSimTape.live_surfaces() == 0u64
+    assert VkSimTape.live_swapchains() == 0u64
+    assert VkSimTape.live_image_views() == 0u64
+    assert VkSimTape.live_render_passes() == 0u64
+    assert VkSimTape.live_framebuffers() == 0u64
+    assert VkSimTape.live_shader_modules() == 0u64
+    assert VkSimTape.live_pipeline_layouts() == 0u64
+    assert VkSimTape.live_pipelines() == 0u64
+}
+
+priv fn minimal_vert_spirv() -> Vec<u32> {
+    [
+        0x07230203u32, 0x00010000u32, 0x00080001u32, 0x00000006u32, 0x00000000u32,
+        0x00020011u32, 0x00000001u32,
+        0x0006000bu32, 0x00000001u32, 0x4c534c47u32, 0x6474732eu32, 0x3035342eu32, 0x00000000u32,
+        0x0003000eu32, 0x00000000u32, 0x00000001u32,
+        0x0005000fu32, 0x00000000u32, 0x00000004u32, 0x6e69616du32, 0x00000000u32,
+        0x00020013u32, 0x00000002u32,
+        0x00030021u32, 0x00000003u32, 0x00000002u32,
+        0x00050036u32, 0x00000002u32, 0x00000004u32, 0x00000000u32, 0x00000003u32,
+        0x000200f8u32, 0x00000005u32,
+        0x000100fdu32,
+        0x00010038u32,
+    ]
+}
+
+priv fn minimal_frag_spirv() -> Vec<u32> {
+    [
+        0x07230203u32, 0x00010000u32, 0x00080001u32, 0x00000006u32, 0x00000000u32,
+        0x00020011u32, 0x00000001u32,
+        0x0006000bu32, 0x00000001u32, 0x4c534c47u32, 0x6474732eu32, 0x3035342eu32, 0x00000000u32,
+        0x0003000eu32, 0x00000000u32, 0x00000001u32,
+        0x0005000fu32, 0x00000004u32, 0x00000004u32, 0x6e69616du32, 0x00000000u32,
+        0x00030010u32, 0x00000004u32, 0x00000007u32,
+        0x00020013u32, 0x00000002u32,
+        0x00030021u32, 0x00000003u32, 0x00000002u32,
+        0x00050036u32, 0x00000002u32, 0x00000004u32, 0x00000000u32, 0x00000003u32,
+        0x000200f8u32, 0x00000005u32,
+        0x000100fdu32,
+        0x00010038u32,
+    ]
+}
+
+priv fn destroy_sc_slot_test(dev: Device, move slot: Vec<Swapchain>) needs { Vk } {
+    if slot.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let s = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            Swapchain.destroy(dev, move s)
+        }
+        destroy_sc_slot_test(dev, move non_empty)
+    }
+}
+
+test "sim full swapchain, render pass, pipeline, FrameSync, draw, and recreate" {
+    provide { Vk.Sim } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+
+        let surface = Vk.adopt_surface(inst, 777u64)?
+        defer Vk.destroy_surface(inst, move surface)
+
+        let selected = select_physical_device_for_surface(inst, surface, [])?
+        let sel = selected.0
+        let dev = Vk.create_device(inst, sel.pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: sel.graphics_family, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+
+        let queue = Vk.get_device_queue(dev, sel.graphics_family, 0u32)?
+        let rp = Vk.create_render_pass(dev, RenderPassDesc {
+            color_attachment: ColorAttachmentDesc { format: vk.raw.FORMAT_B8G8R8A8_UNORM }
+        })?
+        defer Vk.destroy_render_pass(dev, move rp)
+
+        let sc_slot: Vec<Swapchain> = Vec.new_linear()
+        defer destroy_sc_slot_test(dev, move sc_slot)
+        let sc = Swapchain.create(
+            inst, sel.pdev, dev, surface, 800u32, 600u32, .Some(rp),
+            vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+            vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        )?
+        let img_count = sc.image_count()
+        sc_slot.push_linear(move sc)
+        assert img_count >= 2u32
+
+        let fs = FrameSync.create(dev, 2u32, img_count)?
+        defer FrameSync.destroy(dev, move fs)
+        let vert = Vk.create_shader_module(dev, minimal_vert_spirv())?
+        defer Vk.destroy_shader_module(dev, move vert)
+        let frag = Vk.create_shader_module(dev, minimal_frag_spirv())?
+        defer Vk.destroy_shader_module(dev, move frag)
+        let layout = Vk.create_pipeline_layout(dev, PipelineLayoutDesc {
+            push_constants: [PushConstantRangeDesc { size: 64u32 }]
+        })?
+        defer Vk.destroy_pipeline_layout(dev, move layout)
+        let pipe = Vk.create_graphics_pipeline(dev, rp, layout, vert, frag, GraphicsPipelineDesc {})?
+        defer Vk.destroy_pipeline(dev, move pipe)
+        let pool = Vk.create_command_pool(dev, CommandPoolDesc {
+            queue_family_index: sel.graphics_family
+            flags: vk.raw.COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+        })?
+        defer Vk.destroy_command_pool(dev, move pool)
+
+        let acq = fs.acquire(dev, sc_slot.view_linear()[0].handle())?
+        assert !acq.out_of_date
+        let cmd = Vk.allocate_command_buffer(dev, pool)?
+        let rec = Vk.begin_command_buffer(dev, move cmd, true)?
+        let ext = sc_slot.view_linear()[0].extent()
+        try {
+            Vk.cmd_begin_render_pass(dev, mut rec, rp, sc_slot.view_linear()[0].framebuffer(acq.image_index), Rect2DDesc { width: ext.width, height: ext.height }, ClearColor {}, .None)?
+            Vk.cmd_bind_graphics_pipeline(dev, mut rec, pipe)?
+            Vk.cmd_set_viewport(dev, mut rec, ViewportDesc { width: ext.width.to_f32(), height: ext.height.to_f32() })?
+            Vk.cmd_set_scissor(dev, mut rec, Rect2DDesc { width: ext.width, height: ext.height })?
+            let push_data: Vec<u8> = Vec.filled(64u64, 0u8)
+            Vk.cmd_push_constants(dev, mut rec, layout, vk.raw.SHADER_STAGE_VERTEX_BIT, 0u32, push_data)?
+            Vk.cmd_draw_indexed(dev, mut rec, 36u32, 1u32, 0u32, 0i32, 0u32)?
+            Vk.cmd_end_render_pass(dev, mut rec)?
+        } catch {
+            e => {
+                if (try {
+                    let ex = Vk.end_command_buffer(dev, move rec)?
+                    let cb = Vk.reset_command_buffer(dev, move ex)?
+                    Vk.free_command_buffer(dev, pool, move cb)
+                    true
+                } catch {
+                    Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+                    | Error.InvalidHandle { .. } | Error.Validation { .. }
+                    | Error.NotSupported { .. } | Error.Utf8Malformed
+                    | Error.BufferOverflow | Error.AllocationNoRoom => false
+                }) {}
+                fail e
+            }
+        }
+        let exec = Vk.end_command_buffer(dev, move rec)?
+        let pr = try {
+            fs.submit_and_present(dev, queue, sc_slot.view_linear()[0].handle(), acq.image_index, exec)?
+        } catch {
+            e => {
+                if (try {
+                    let cb = Vk.reset_command_buffer(dev, move exec)?
+                    Vk.free_command_buffer(dev, pool, move cb)
+                    true
+                } catch {
+                    Error.LoaderNotFound | Error.SymbolNotFound { .. } | Error.Driver { .. }
+                    | Error.InvalidHandle { .. } | Error.Validation { .. }
+                    | Error.NotSupported { .. } | Error.Utf8Malformed
+                    | Error.BufferOverflow | Error.AllocationNoRoom => false
+                }) {}
+                fail e
+            }
+        }
+        assert !pr.out_of_date
+        let cmd2 = Vk.reset_command_buffer(dev, move exec)?
+        Vk.free_command_buffer(dev, pool, move cmd2)
+
+        let old_sc = sc_slot.pop_linear() catch { std.NotFound { .. } => fail Error.InvalidHandle { kind: "Swapchain", id: 0u64 } }
+        let sc2 = Swapchain.recreate(move old_sc, inst, sel.pdev, dev, surface, 1024u32, 768u32, rp)?
+        assert sc2.image_count() >= 2u32
+        sc_slot.push_linear(move sc2)
+    }
+    provide { Vk.Sim } {
+        assert_all_sim_gfx_handles_freed()
+    }
+}
+
+test "sim fault injection on swapchain, acquire out-of-date, and pipeline leaks nothing" {
+    provide { Vk.Sim } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let surface = Vk.adopt_surface(inst, 55u64)?
+        defer Vk.destroy_surface(inst, move surface)
+        let selected = select_physical_device_for_surface(inst, surface, [])?
+        let sel = selected.0
+        let dev = Vk.create_device(inst, sel.pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: sel.graphics_family, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+        let rp = Vk.create_render_pass(dev, RenderPassDesc {})?
+        defer Vk.destroy_render_pass(dev, move rp)
+
+        VkSimTape.inject_fault(.CreateSwapchain, .OutOfDeviceMemory, 0u32, 1u32)
+        let sc_failed = try {
+            let sc = Swapchain.create(
+                inst, sel.pdev, dev, surface, 640u32, 480u32, .Some(rp),
+                vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+                vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            )?
+            Swapchain.destroy(dev, move sc)
+            false
+        } catch {
+            Error.Driver(_) => true
+            other => fail other
+        }
+        assert sc_failed
+        assert VkSimTape.live_swapchains() == 0u64
+
+        let sc = Swapchain.create(
+            inst, sel.pdev, dev, surface, 640u32, 480u32, .Some(rp),
+            vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+            vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        )?
+        defer Swapchain.destroy(dev, move sc)
+        VkSimTape.inject_fault(.AcquireNextImage, .OutOfDateKhr, 0u32, 1u32)
+        let acq = Vk.acquire_next_image(dev, sc.handle(), 1_000_000u64, .None, .None)?
+        assert acq.out_of_date
+
+        let vert = Vk.create_shader_module(dev, minimal_vert_spirv())?
+        defer Vk.destroy_shader_module(dev, move vert)
+        let frag = Vk.create_shader_module(dev, minimal_frag_spirv())?
+        defer Vk.destroy_shader_module(dev, move frag)
+        let layout = Vk.create_pipeline_layout(dev, PipelineLayoutDesc {})?
+        defer Vk.destroy_pipeline_layout(dev, move layout)
+        VkSimTape.inject_fault(.CreateGraphicsPipeline, .OutOfHostMemory, 0u32, 1u32)
+        let pipe_failed = try {
+            let p = Vk.create_graphics_pipeline(dev, rp, layout, vert, frag, GraphicsPipelineDesc {})?
+            Vk.destroy_pipeline(dev, move p)
+            false
+        } catch {
+            Error.Driver(_) => true
+            other => fail other
+        }
+        assert pipe_failed
+        assert VkSimTape.live_pipelines() == 0u64
+    }
+    provide { Vk.Sim } {
+        assert_all_sim_gfx_handles_freed()
+    }
+}
+
+test "live vulkan driver creates and destroys render pass, shaders, and graphics pipeline" {
+    provide { std.Unsafe, VkShim, vk.raw.VkIndirect, Vk.Live(default_loader_paths()) } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let selected = select_physical_device(inst)?
+        let pdev = selected.0
+        let qfs = Vk.queue_family_properties(inst, pdev)?
+        let qf = find_queue_family(qfs, vk.raw.QUEUE_GRAPHICS_BIT)?
+        let dev = Vk.create_device(inst, pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: qf, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+
+        let rp = Vk.create_render_pass(dev, RenderPassDesc {
+            color_attachment: ColorAttachmentDesc { format: vk.raw.FORMAT_B8G8R8A8_UNORM }
+        })?
+        defer Vk.destroy_render_pass(dev, move rp)
+
+        let vert = Vk.create_shader_module(dev, minimal_vert_spirv())?
+        defer Vk.destroy_shader_module(dev, move vert)
+        let frag = Vk.create_shader_module(dev, minimal_frag_spirv())?
+        defer Vk.destroy_shader_module(dev, move frag)
+
+        let layout = Vk.create_pipeline_layout(dev, PipelineLayoutDesc {
+            push_constants: [PushConstantRangeDesc { size: 64u32 }]
+        })?
+        defer Vk.destroy_pipeline_layout(dev, move layout)
+
+        let pipe = Vk.create_graphics_pipeline(dev, rp, layout, vert, frag, GraphicsPipelineDesc {})?
+        Vk.destroy_pipeline(dev, move pipe)
+    }
+}

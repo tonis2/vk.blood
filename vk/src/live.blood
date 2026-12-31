@@ -38,6 +38,62 @@ pub extern service VkShim {
     fn addr_cb_bi(@ptr xs: [vk.raw.CommandBufferBeginInfo]) -> u64 = "vk_blood_addr"
     fn addr_buf_copy(@ptr xs: [vk.raw.BufferCopy]) -> u64 = "vk_blood_addr"
     fn addr_submit(@ptr xs: [vk.raw.SubmitInfo]) -> u64 = "vk_blood_addr"
+
+    fn addr_mut_surface_caps(@ptr mut xs: [vk.raw.SurfaceCapabilitiesKHR]) -> u64 = "vk_blood_addr"
+    fn addr_mut_surface_formats(@ptr mut xs: [vk.raw.SurfaceFormatKHR]) -> u64 = "vk_blood_addr"
+    fn addr_mut_present_modes(@ptr mut xs: [vk.raw.PresentModeKHR]) -> u64 = "vk_blood_addr"
+    fn addr_swapchain_ci(@ptr xs: [vk.raw.SwapchainCreateInfoKHR]) -> u64 = "vk_blood_addr"
+    fn addr_present_info(@ptr xs: [vk.raw.PresentInfoKHR]) -> u64 = "vk_blood_addr"
+    fn addr_img_view_ci(@ptr xs: [vk.raw.ImageViewCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_attach_desc(@ptr xs: [vk.raw.AttachmentDescription]) -> u64 = "vk_blood_addr"
+    fn addr_attach_ref(@ptr xs: [vk.raw.AttachmentReference]) -> u64 = "vk_blood_addr"
+    fn addr_subpass_desc(@ptr xs: [vk.raw.SubpassDescription]) -> u64 = "vk_blood_addr"
+    fn addr_subpass_dep(@ptr xs: [vk.raw.SubpassDependency]) -> u64 = "vk_blood_addr"
+    fn addr_rp_ci(@ptr xs: [vk.raw.RenderPassCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_fb_ci(@ptr xs: [vk.raw.FramebufferCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_shader_ci(@ptr xs: [vk.raw.ShaderModuleCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_push_range(@ptr xs: [vk.raw.PushConstantRange]) -> u64 = "vk_blood_addr"
+    fn addr_pl_ci(@ptr xs: [vk.raw.PipelineLayoutCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_shader_stage(@ptr xs: [vk.raw.PipelineShaderStageCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_vert_binding(@ptr xs: [vk.raw.VertexInputBindingDescription]) -> u64 = "vk_blood_addr"
+    fn addr_vert_attr(@ptr xs: [vk.raw.VertexInputAttributeDescription]) -> u64 = "vk_blood_addr"
+    fn addr_vi_ci(@ptr xs: [vk.raw.PipelineVertexInputStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_ia_ci(@ptr xs: [vk.raw.PipelineInputAssemblyStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_vp_ci(@ptr xs: [vk.raw.PipelineViewportStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_rast_ci(@ptr xs: [vk.raw.PipelineRasterizationStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_ms_ci(@ptr xs: [vk.raw.PipelineMultisampleStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_ds_ci(@ptr xs: [vk.raw.PipelineDepthStencilStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_blend_att(@ptr xs: [vk.raw.PipelineColorBlendAttachmentState]) -> u64 = "vk_blood_addr"
+    fn addr_blend_ci(@ptr xs: [vk.raw.PipelineColorBlendStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_dyn_ci(@ptr xs: [vk.raw.PipelineDynamicStateCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_gfx_pipe_ci(@ptr xs: [vk.raw.GraphicsPipelineCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_rp_begin(@ptr xs: [vk.raw.RenderPassBeginInfo]) -> u64 = "vk_blood_addr"
+    fn addr_clear_val(@ptr xs: [vk.raw.ClearValue]) -> u64 = "vk_blood_addr"
+    fn addr_viewport(@ptr xs: [vk.raw.Viewport]) -> u64 = "vk_blood_addr"
+    fn addr_rect2d(@ptr xs: [vk.raw.Rect2D]) -> u64 = "vk_blood_addr"
+    fn addr_dyn_states(@ptr xs: [vk.raw.DynamicState]) -> u64 = "vk_blood_addr"
+}
+
+priv fn pack_u32_le(mut dst: [u8], off: u64, v: u32) {
+    dst[off] = (v & 0xffu32).to_u8()
+    dst[off + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    dst[off + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    dst[off + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
+priv fn encode_clear_color(c: ClearColor) -> vk.raw.ClearValue {
+    let raw: [u8; 16] = [0u8; 16]
+    pack_u32_le(mut raw, 0u64, c.r.to_bits())
+    pack_u32_le(mut raw, 4u64, c.g.to_bits())
+    pack_u32_le(mut raw, 8u64, c.b.to_bits())
+    pack_u32_le(mut raw, 12u64, c.a.to_bits())
+    vk.raw.ClearValue { raw }
+}
+
+priv fn encode_clear_depth(depth: f32) -> vk.raw.ClearValue {
+    let raw: [u8; 16] = [0u8; 16]
+    pack_u32_le(mut raw, 0u64, depth.to_bits())
+    vk.raw.ClearValue { raw }
 }
 
 /// Prevents the optimizer/drop pass from releasing a pinned buffer before a C call returns.
@@ -1018,5 +1074,863 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         keep(cb_buf)
         keep(submit_buf)
         check_vk_result(rc)?
+    }
+
+    fn queue_submit_sync(
+        dev: Device,
+        queue: Queue,
+        exec: ExecutableCommandBuffer,
+        wait_sem: Option<view Semaphore>,
+        wait_stage: vk.raw.PipelineStageFlags,
+        signal_sem: Option<view Semaphore>,
+        fence: Option<view Fence>,
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.queue_submit, "vkQueueSubmit")?
+        let cb_buf: Vec<u64> = [exec.raw]
+        let wait_buf: Vec<u64> = match wait_sem {
+            .Some(s) => [s.raw]
+            .None => []
+        }
+        let stage_buf: Vec<u32> = match wait_sem {
+            .Some(_) => [wait_stage.raw]
+            .None => []
+        }
+        let sig_buf: Vec<u64> = match signal_sem {
+            .Some(s) => [s.raw]
+            .None => []
+        }
+        let submit_buf: Vec<vk.raw.SubmitInfo> = [vk.raw.SubmitInfo {
+            wait_semaphore_count: wait_buf.len().to_u32()
+            p_wait_semaphores: if wait_buf.is_empty() { 0u64 } else { VkShim.addr_u64s(wait_buf) }
+            p_wait_dst_stage_mask: if stage_buf.is_empty() { 0u64 } else { VkShim.addr_u32s(stage_buf) }
+            command_buffer_count: 1u32
+            p_command_buffers: VkShim.addr_u64s(cb_buf)
+            signal_semaphore_count: sig_buf.len().to_u32()
+            p_signal_semaphores: if sig_buf.is_empty() { 0u64 } else { VkShim.addr_u64s(sig_buf) }
+        }]
+        let fence_raw = match fence {
+            .Some(f) => f.raw
+            .None => 0u64
+        }
+        let rc = vk.raw.VkIndirect.vk_queue_submit(fp, queue.raw, 1u32, VkShim.addr_submit(submit_buf), fence_raw)
+        keep(cb_buf)
+        keep(wait_buf)
+        keep(stage_buf)
+        keep(sig_buf)
+        keep(submit_buf)
+        check_vk_result(rc)?
+    }
+
+    fn get_instance_proc_addr() -> u64 {
+        state.with { s => s.global.get_instance_proc_addr }
+    }
+
+    fn adopt_surface(inst: Instance, raw_handle: u64) -> Surface fails { Error } {
+        let _it = get_inst_table(state, inst.raw)?
+        if raw_handle == 0u64 {
+            fail Error.InvalidHandle { kind: "Surface", id: 0u64 }
+        }
+        Surface { raw: raw_handle }
+    }
+
+    fn destroy_surface(inst: Instance, move surface: Surface) {
+        let Surface { raw } = move surface
+        let fp_opt = state.with { s =>
+            match s.instances.get_view(inst.raw) {
+                .Some(it) => it.destroy_surface_khr
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_surface_khr(fp_opt, inst.raw, raw, 0u64)
+        }
+    }
+
+    fn surface_support(inst: Instance, pdev: PhysicalDevice, queue_family: u32, surface: Surface) -> bool fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_surface_support_khr, "vkGetPhysicalDeviceSurfaceSupportKHR")?
+        let out_buf: Vec<u32> = [0u32]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_get_physical_device_surface_support_khr(fp, pdev.raw, queue_family, surface.raw, VkShim.addr_mut_u32s(mut out_mut))
+        keep(out_buf)
+        check_vk_result(rc)?
+        out_buf[0] != 0u32
+    }
+
+    fn surface_capabilities(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> SurfaceCapabilities fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_surface_capabilities_khr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?
+        let buf: Vec<vk.raw.SurfaceCapabilitiesKHR> = [vk.raw.SurfaceCapabilitiesKHR {}]
+        let buf_mut = buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_get_physical_device_surface_capabilities_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_surface_caps(mut buf_mut))
+        check_vk_result(rc)?
+        let c = buf[0]
+        keep(buf)
+        SurfaceCapabilities {
+            min_image_count: c.min_image_count
+            max_image_count: c.max_image_count
+            current_extent: Extent2D { width: c.current_extent.width, height: c.current_extent.height }
+            min_image_extent: Extent2D { width: c.min_image_extent.width, height: c.min_image_extent.height }
+            max_image_extent: Extent2D { width: c.max_image_extent.width, height: c.max_image_extent.height }
+            current_transform: c.current_transform
+            supported_composite_alpha: c.supported_composite_alpha
+            supported_usage_flags: c.supported_usage_flags
+        }
+    }
+
+    fn surface_formats(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> Vec<SurfaceFormat> fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_surface_formats_khr, "vkGetPhysicalDeviceSurfaceFormatsKHR")?
+        let count_buf: Vec<u32> = [0u32]
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_get_physical_device_surface_formats_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let raw_buf: Vec<vk.raw.SurfaceFormatKHR> = Vec.filled(count.to_u64(), vk.raw.SurfaceFormatKHR {})
+        let raw_mut = raw_buf.view_of_mut()
+        let count_mut2 = count_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_get_physical_device_surface_formats_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_surface_formats(mut raw_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<SurfaceFormat> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < raw_buf.len() {
+                out.push(SurfaceFormat { format: raw_buf[i].format, color_space: raw_buf[i].color_space })
+            }
+        }
+        keep(count_buf)
+        keep(raw_buf)
+        out
+    }
+
+    fn surface_present_modes(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> Vec<vk.raw.PresentModeKHR> fails { Error } {
+        let it = get_inst_table(state, inst.raw)?
+        let fp = require_fp(it.get_physical_device_surface_present_modes_khr, "vkGetPhysicalDeviceSurfacePresentModesKHR")?
+        let count_buf: Vec<u32> = [0u32]
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_get_physical_device_surface_present_modes_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let raw_buf: Vec<vk.raw.PresentModeKHR> = Vec.filled(count.to_u64(), vk.raw.PRESENT_MODE_FIFO_KHR)
+        let raw_mut = raw_buf.view_of_mut()
+        let count_mut2 = count_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_get_physical_device_surface_present_modes_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_present_modes(mut raw_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<vk.raw.PresentModeKHR> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < raw_buf.len() {
+                out.push(raw_buf[i])
+            }
+        }
+        keep(count_buf)
+        keep(raw_buf)
+        out
+    }
+
+    fn create_swapchain(
+        dev: Device,
+        surface: Surface,
+        desc: SwapchainDesc,
+        old_swapchain: Option<view SwapchainHandle>,
+    ) -> SwapchainHandle fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_swapchain_khr, "vkCreateSwapchainKHR")?
+        let old_raw = match old_swapchain {
+            .Some(sc) => sc.raw
+            .None => 0u64
+        }
+        let ci_buf: Vec<vk.raw.SwapchainCreateInfoKHR> = [vk.raw.SwapchainCreateInfoKHR {
+            surface: vk.raw.RawSurfaceKHR { raw: surface.raw }
+            min_image_count: desc.min_image_count
+            image_format: desc.format
+            image_color_space: desc.color_space
+            image_extent: vk.raw.Extent2D { width: desc.extent.width, height: desc.extent.height }
+            image_array_layers: 1u32
+            image_usage: desc.image_usage
+            image_sharing_mode: vk.raw.SHARING_MODE_EXCLUSIVE
+            pre_transform: desc.pre_transform
+            composite_alpha: desc.composite_alpha
+            present_mode: desc.present_mode
+            clipped: if desc.clipped { 1u32 } else { 0u32 }
+            old_swapchain: vk.raw.RawSwapchainKHR { raw: old_raw }
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_swapchain_khr(fp, dev.raw, VkShim.addr_swapchain_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        SwapchainHandle { raw }
+    }
+
+    fn destroy_swapchain(dev: Device, move swapchain: SwapchainHandle) {
+        let SwapchainHandle { raw } = move swapchain
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_swapchain_khr
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_swapchain_khr(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn swapchain_images(dev: Device, swapchain: SwapchainHandle) -> Vec<SwapchainImage> fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.get_swapchain_images_khr, "vkGetSwapchainImagesKHR")?
+        let count_buf: Vec<u32> = [0u32]
+        let count_mut = count_buf.view_of_mut()
+        let rc1 = vk.raw.VkIndirect.vk_get_swapchain_images_khr(fp, dev.raw, swapchain.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
+        check_vk_result(rc1)?
+        let count = count_buf[0]
+        if count == 0u32 { return [] }
+        let raw_buf: Vec<u64> = Vec.filled(count.to_u64(), 0u64)
+        let raw_mut = raw_buf.view_of_mut()
+        let count_mut2 = count_buf.view_of_mut()
+        let rc2 = vk.raw.VkIndirect.vk_get_swapchain_images_khr(fp, dev.raw, swapchain.raw, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_u64s(mut raw_mut))
+        check_vk_result(rc2)?
+        let n = count_buf[0].to_u64()
+        let out: Vec<SwapchainImage> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i < raw_buf.len() {
+                out.push(SwapchainImage { raw: raw_buf[i] })
+            }
+        }
+        keep(count_buf)
+        keep(raw_buf)
+        out
+    }
+
+    fn acquire_next_image(
+        dev: Device,
+        swapchain: SwapchainHandle,
+        timeout_ns: u64,
+        signal_semaphore: Option<view Semaphore>,
+        signal_fence: Option<view Fence>,
+    ) -> AcquireResult fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.acquire_next_image_khr, "vkAcquireNextImageKHR")?
+        let sem_raw = match signal_semaphore {
+            .Some(s) => s.raw
+            .None => 0u64
+        }
+        let fence_raw = match signal_fence {
+            .Some(f) => f.raw
+            .None => 0u64
+        }
+        let idx_buf: Vec<u32> = [0u32]
+        let idx_mut = idx_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_acquire_next_image_khr(fp, dev.raw, swapchain.raw, timeout_ns, sem_raw, fence_raw, VkShim.addr_mut_u32s(mut idx_mut))
+        let idx = idx_buf[0]
+        keep(idx_buf)
+        if rc == vk.raw.ERROR_OUT_OF_DATE_KHR.raw {
+            return AcquireResult { image_index: 0u32, suboptimal: false, out_of_date: true }
+        }
+        let suboptimal = rc == vk.raw.SUBOPTIMAL_KHR.raw
+        if !suboptimal {
+            check_vk_result(rc)?
+        }
+        AcquireResult { image_index: idx, suboptimal, out_of_date: false }
+    }
+
+    fn queue_present(
+        dev: Device,
+        queue: Queue,
+        swapchain: SwapchainHandle,
+        image_index: u32,
+        wait_semaphore: Option<view Semaphore>,
+    ) -> PresentResult fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.queue_present_khr, "vkQueuePresentKHR")?
+        let wait_buf: Vec<u64> = match wait_semaphore {
+            .Some(s) => [s.raw]
+            .None => []
+        }
+        let sc_buf: Vec<u64> = [swapchain.raw]
+        let idx_buf: Vec<u32> = [image_index]
+        let pi_buf: Vec<vk.raw.PresentInfoKHR> = [vk.raw.PresentInfoKHR {
+            wait_semaphore_count: wait_buf.len().to_u32()
+            p_wait_semaphores: if wait_buf.is_empty() { 0u64 } else { VkShim.addr_u64s(wait_buf) }
+            swapchain_count: 1u32
+            p_swapchains: VkShim.addr_u64s(sc_buf)
+            p_image_indices: VkShim.addr_u32s(idx_buf)
+        }]
+        let rc = vk.raw.VkIndirect.vk_queue_present_khr(fp, queue.raw, VkShim.addr_present_info(pi_buf))
+        keep(wait_buf)
+        keep(sc_buf)
+        keep(idx_buf)
+        keep(pi_buf)
+        if rc == vk.raw.ERROR_OUT_OF_DATE_KHR.raw {
+            return PresentResult { suboptimal: false, out_of_date: true }
+        }
+        let suboptimal = rc == vk.raw.SUBOPTIMAL_KHR.raw
+        if !suboptimal {
+            check_vk_result(rc)?
+        }
+        PresentResult { suboptimal, out_of_date: false }
+    }
+
+    fn create_image_view(dev: Device, image: Image, desc: ImageViewDesc) -> ImageView fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_image_view, "vkCreateImageView")?
+        let ci_buf: Vec<vk.raw.ImageViewCreateInfo> = [vk.raw.ImageViewCreateInfo {
+            image: vk.raw.RawImage { raw: image.raw }
+            view_type: desc.view_type
+            format: desc.format
+            components: vk.raw.ComponentMapping {
+                r: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+                g: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+                b: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+                a: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+            }
+            subresource_range: vk.raw.ImageSubresourceRange {
+                aspect_mask: desc.aspect_mask
+                base_mip_level: 0u32
+                level_count: desc.mip_levels
+                base_array_layer: 0u32
+                layer_count: desc.array_layers
+            }
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_image_view(fp, dev.raw, VkShim.addr_img_view_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        ImageView { raw }
+    }
+
+    fn create_swapchain_image_view(dev: Device, image: SwapchainImage, desc: ImageViewDesc) -> ImageView fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_image_view, "vkCreateImageView")?
+        let ci_buf: Vec<vk.raw.ImageViewCreateInfo> = [vk.raw.ImageViewCreateInfo {
+            image: vk.raw.RawImage { raw: image.raw }
+            view_type: desc.view_type
+            format: desc.format
+            components: vk.raw.ComponentMapping {
+                r: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+                g: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+                b: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+                a: vk.raw.COMPONENT_SWIZZLE_IDENTITY
+            }
+            subresource_range: vk.raw.ImageSubresourceRange {
+                aspect_mask: desc.aspect_mask
+                base_mip_level: 0u32
+                level_count: desc.mip_levels
+                base_array_layer: 0u32
+                layer_count: desc.array_layers
+            }
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_image_view(fp, dev.raw, VkShim.addr_img_view_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        ImageView { raw }
+    }
+
+    fn destroy_image_view(dev: Device, move view: ImageView) {
+        let ImageView { raw } = move view
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_image_view
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_image_view(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_render_pass(dev: Device, desc: RenderPassDesc) -> RenderPass fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_render_pass, "vkCreateRenderPass")?
+        let attachments: Vec<vk.raw.AttachmentDescription> = [vk.raw.AttachmentDescription {
+            format: desc.color_attachment.format
+            samples: vk.raw.SAMPLE_COUNT_1_BIT
+            load_op: desc.color_attachment.load_op
+            store_op: desc.color_attachment.store_op
+            stencil_load_op: vk.raw.ATTACHMENT_LOAD_OP_DONT_CARE
+            stencil_store_op: vk.raw.ATTACHMENT_STORE_OP_DONT_CARE
+            initial_layout: desc.color_attachment.initial_layout
+            final_layout: desc.color_attachment.final_layout
+        }]
+        let color_refs: Vec<vk.raw.AttachmentReference> = [vk.raw.AttachmentReference {
+            attachment: 0u32
+            layout: vk.raw.IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        }]
+        let depth_refs: Vec<vk.raw.AttachmentReference> = []
+        let src_stage = vk.raw.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        let dst_stage = vk.raw.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        let dst_access = vk.raw.ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+        if desc.depth_format is .Some(df) {
+            attachments.push(vk.raw.AttachmentDescription {
+                format: df
+                samples: vk.raw.SAMPLE_COUNT_1_BIT
+                load_op: vk.raw.ATTACHMENT_LOAD_OP_CLEAR
+                store_op: vk.raw.ATTACHMENT_STORE_OP_DONT_CARE
+                stencil_load_op: vk.raw.ATTACHMENT_LOAD_OP_DONT_CARE
+                stencil_store_op: vk.raw.ATTACHMENT_STORE_OP_DONT_CARE
+                initial_layout: vk.raw.IMAGE_LAYOUT_UNDEFINED
+                final_layout: vk.raw.IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            })
+            depth_refs.push(vk.raw.AttachmentReference {
+                attachment: 1u32
+                layout: vk.raw.IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            })
+            src_stage = src_stage.with(vk.raw.PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+            dst_stage = dst_stage.with(vk.raw.PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+            dst_access = dst_access.with(vk.raw.ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+        }
+        let subpasses: Vec<vk.raw.SubpassDescription> = [vk.raw.SubpassDescription {
+            pipeline_bind_point: vk.raw.PIPELINE_BIND_POINT_GRAPHICS
+            color_attachment_count: 1u32
+            p_color_attachments: VkShim.addr_attach_ref(color_refs)
+            p_depth_stencil_attachment: if depth_refs.is_empty() { 0u64 } else { VkShim.addr_attach_ref(depth_refs) }
+        }]
+        let deps: Vec<vk.raw.SubpassDependency> = [vk.raw.SubpassDependency {
+            src_subpass: vk.raw.SUBPASS_EXTERNAL
+            dst_subpass: 0u32
+            src_stage_mask: src_stage
+            dst_stage_mask: dst_stage
+            dst_access_mask: dst_access
+        }]
+        let ci_buf: Vec<vk.raw.RenderPassCreateInfo> = [vk.raw.RenderPassCreateInfo {
+            attachment_count: attachments.len().to_u32()
+            p_attachments: VkShim.addr_attach_desc(attachments)
+            subpass_count: 1u32
+            p_subpasses: VkShim.addr_subpass_desc(subpasses)
+            dependency_count: 1u32
+            p_dependencies: VkShim.addr_subpass_dep(deps)
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_render_pass(fp, dev.raw, VkShim.addr_rp_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(attachments)
+        keep(color_refs)
+        keep(depth_refs)
+        keep(subpasses)
+        keep(deps)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        RenderPass { raw }
+    }
+
+    fn destroy_render_pass(dev: Device, move rp: RenderPass) {
+        let RenderPass { raw } = move rp
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_render_pass
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_render_pass(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_framebuffer(
+        dev: Device,
+        rp: RenderPass,
+        color_view: ImageView,
+        depth_view: Option<view ImageView>,
+        desc: FramebufferDesc,
+    ) -> Framebuffer fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_framebuffer, "vkCreateFramebuffer")?
+        let att_buf: Vec<u64> = [color_view.raw]
+        if depth_view is .Some(dv) {
+            att_buf.push(dv.raw)
+        }
+        let ci_buf: Vec<vk.raw.FramebufferCreateInfo> = [vk.raw.FramebufferCreateInfo {
+            render_pass: vk.raw.RawRenderPass { raw: rp.raw }
+            attachment_count: att_buf.len().to_u32()
+            p_attachments: VkShim.addr_u64s(att_buf)
+            width: desc.width
+            height: desc.height
+            layers: desc.layers
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_framebuffer(fp, dev.raw, VkShim.addr_fb_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(att_buf)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        Framebuffer { raw }
+    }
+
+    fn destroy_framebuffer(dev: Device, move fb: Framebuffer) {
+        let Framebuffer { raw } = move fb
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_framebuffer
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_framebuffer(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_shader_module(dev: Device, spirv_words: [u32]) -> ShaderModule fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_shader_module, "vkCreateShaderModule")?
+        if spirv_words.is_empty() {
+            fail Error.Validation { message: "empty SPIR-V shader module" }
+        }
+        let code_buf: Vec<u32> = Vec.with_capacity(spirv_words.len())
+        for i in 0..spirv_words.len() {
+            code_buf.push(spirv_words[i])
+        }
+        let ci_buf: Vec<vk.raw.ShaderModuleCreateInfo> = [vk.raw.ShaderModuleCreateInfo {
+            code_size: code_buf.len() * 4u64
+            p_code: VkShim.addr_u32s(code_buf)
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_shader_module(fp, dev.raw, VkShim.addr_shader_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(code_buf)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        ShaderModule { raw }
+    }
+
+    fn destroy_shader_module(dev: Device, move shader: ShaderModule) {
+        let ShaderModule { raw } = move shader
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_shader_module
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_shader_module(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_pipeline_layout(dev: Device, desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_pipeline_layout, "vkCreatePipelineLayout")?
+        let ranges: Vec<vk.raw.PushConstantRange> = Vec.with_capacity(desc.push_constants.len())
+        for r in desc.push_constants {
+            ranges.push(vk.raw.PushConstantRange {
+                stage_flags: r.stage_flags
+                offset: r.offset
+                size: r.size
+            })
+        }
+        let ci_buf: Vec<vk.raw.PipelineLayoutCreateInfo> = [vk.raw.PipelineLayoutCreateInfo {
+            push_constant_range_count: ranges.len().to_u32()
+            p_push_constant_ranges: if ranges.is_empty() { 0u64 } else { VkShim.addr_push_range(ranges) }
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_pipeline_layout(fp, dev.raw, VkShim.addr_pl_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(ranges)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        PipelineLayout { raw }
+    }
+
+    fn destroy_pipeline_layout(dev: Device, move layout: PipelineLayout) {
+        let PipelineLayout { raw } = move layout
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_pipeline_layout
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_pipeline_layout(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_graphics_pipeline(
+        dev: Device,
+        rp: RenderPass,
+        layout: PipelineLayout,
+        vert_shader: ShaderModule,
+        frag_shader: ShaderModule,
+        desc: GraphicsPipelineDesc,
+    ) -> Pipeline fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_graphics_pipelines, "vkCreateGraphicsPipelines")?
+
+        let vert_name = to_nul_bytes(desc.vertex_entry)
+        let frag_name = to_nul_bytes(desc.fragment_entry)
+        let stages: Vec<vk.raw.PipelineShaderStageCreateInfo> = [
+            vk.raw.PipelineShaderStageCreateInfo {
+                stage: vk.raw.SHADER_STAGE_VERTEX_BIT
+                vk_module: vk.raw.RawShaderModule { raw: vert_shader.raw }
+                p_name: VkShim.addr_u8s(vert_name)
+            },
+            vk.raw.PipelineShaderStageCreateInfo {
+                stage: vk.raw.SHADER_STAGE_FRAGMENT_BIT
+                vk_module: vk.raw.RawShaderModule { raw: frag_shader.raw }
+                p_name: VkShim.addr_u8s(frag_name)
+            },
+        ]
+
+        let bindings: Vec<vk.raw.VertexInputBindingDescription> = Vec.with_capacity(desc.vertex_bindings.len())
+        for b in desc.vertex_bindings {
+            bindings.push(vk.raw.VertexInputBindingDescription {
+                binding: b.binding
+                stride: b.stride
+                input_rate: b.input_rate
+            })
+        }
+        let attrs: Vec<vk.raw.VertexInputAttributeDescription> = Vec.with_capacity(desc.vertex_attributes.len())
+        for a in desc.vertex_attributes {
+            attrs.push(vk.raw.VertexInputAttributeDescription {
+                location: a.location
+                binding: a.binding
+                format: a.format
+                offset: a.offset
+            })
+        }
+        let vi_buf: Vec<vk.raw.PipelineVertexInputStateCreateInfo> = [vk.raw.PipelineVertexInputStateCreateInfo {
+            vertex_binding_description_count: bindings.len().to_u32()
+            p_vertex_binding_descriptions: if bindings.is_empty() { 0u64 } else { VkShim.addr_vert_binding(bindings) }
+            vertex_attribute_description_count: attrs.len().to_u32()
+            p_vertex_attribute_descriptions: if attrs.is_empty() { 0u64 } else { VkShim.addr_vert_attr(attrs) }
+        }]
+        let ia_buf: Vec<vk.raw.PipelineInputAssemblyStateCreateInfo> = [vk.raw.PipelineInputAssemblyStateCreateInfo {
+            topology: desc.topology
+        }]
+        let vp_buf: Vec<vk.raw.PipelineViewportStateCreateInfo> = [vk.raw.PipelineViewportStateCreateInfo {
+            viewport_count: 1u32
+            scissor_count: 1u32
+        }]
+        let rast_buf: Vec<vk.raw.PipelineRasterizationStateCreateInfo> = [vk.raw.PipelineRasterizationStateCreateInfo {
+            polygon_mode: desc.polygon_mode
+            cull_mode: desc.cull_mode
+            front_face: desc.front_face
+            line_width: 1.0f32
+        }]
+        let ms_buf: Vec<vk.raw.PipelineMultisampleStateCreateInfo> = [vk.raw.PipelineMultisampleStateCreateInfo {
+            rasterization_samples: vk.raw.SAMPLE_COUNT_1_BIT
+            min_sample_shading: 1.0f32
+        }]
+        let ds_buf: Vec<vk.raw.PipelineDepthStencilStateCreateInfo> = [vk.raw.PipelineDepthStencilStateCreateInfo {
+            depth_test_enable: if desc.depth_test { 1u32 } else { 0u32 }
+            depth_write_enable: if desc.depth_write { 1u32 } else { 0u32 }
+            depth_compare_op: desc.depth_compare_op
+        }]
+        let rgba_mask = vk.raw.COLOR_COMPONENT_R_BIT
+            .with(vk.raw.COLOR_COMPONENT_G_BIT)
+            .with(vk.raw.COLOR_COMPONENT_B_BIT)
+            .with(vk.raw.COLOR_COMPONENT_A_BIT)
+        let blend_atts: Vec<vk.raw.PipelineColorBlendAttachmentState> = [vk.raw.PipelineColorBlendAttachmentState {
+            blend_enable: if desc.blend_enable { 1u32 } else { 0u32 }
+            src_color_blend_factor: vk.raw.BLEND_FACTOR_SRC_ALPHA
+            dst_color_blend_factor: vk.raw.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            color_blend_op: vk.raw.BLEND_OP_ADD
+            src_alpha_blend_factor: vk.raw.BLEND_FACTOR_ONE
+            dst_alpha_blend_factor: vk.raw.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            alpha_blend_op: vk.raw.BLEND_OP_ADD
+            color_write_mask: rgba_mask
+        }]
+        let blend_buf: Vec<vk.raw.PipelineColorBlendStateCreateInfo> = [vk.raw.PipelineColorBlendStateCreateInfo {
+            logic_op: vk.raw.LOGIC_OP_COPY
+            attachment_count: 1u32
+            p_attachments: VkShim.addr_blend_att(blend_atts)
+        }]
+        let dyn_states: Vec<vk.raw.DynamicState> = [vk.raw.DYNAMIC_STATE_VIEWPORT, vk.raw.DYNAMIC_STATE_SCISSOR]
+        let dyn_buf: Vec<vk.raw.PipelineDynamicStateCreateInfo> = [vk.raw.PipelineDynamicStateCreateInfo {
+            dynamic_state_count: 2u32
+            p_dynamic_states: VkShim.addr_dyn_states(dyn_states)
+        }]
+        let ci_buf: Vec<vk.raw.GraphicsPipelineCreateInfo> = [vk.raw.GraphicsPipelineCreateInfo {
+            stage_count: 2u32
+            p_stages: VkShim.addr_shader_stage(stages)
+            p_vertex_input_state: VkShim.addr_vi_ci(vi_buf)
+            p_input_assembly_state: VkShim.addr_ia_ci(ia_buf)
+            p_viewport_state: VkShim.addr_vp_ci(vp_buf)
+            p_rasterization_state: VkShim.addr_rast_ci(rast_buf)
+            p_multisample_state: VkShim.addr_ms_ci(ms_buf)
+            p_depth_stencil_state: VkShim.addr_ds_ci(ds_buf)
+            p_color_blend_state: VkShim.addr_blend_ci(blend_buf)
+            p_dynamic_state: VkShim.addr_dyn_ci(dyn_buf)
+            layout: vk.raw.RawPipelineLayout { raw: layout.raw }
+            render_pass: vk.raw.RawRenderPass { raw: rp.raw }
+            subpass: 0u32
+            base_pipeline_index: -1i32
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_graphics_pipelines(fp, dev.raw, 0u64, 1u32, VkShim.addr_gfx_pipe_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(vert_name)
+        keep(frag_name)
+        keep(stages)
+        keep(bindings)
+        keep(attrs)
+        keep(vi_buf)
+        keep(ia_buf)
+        keep(vp_buf)
+        keep(rast_buf)
+        keep(ms_buf)
+        keep(ds_buf)
+        keep(blend_atts)
+        keep(blend_buf)
+        keep(dyn_states)
+        keep(dyn_buf)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        Pipeline { raw }
+    }
+
+    fn destroy_pipeline(dev: Device, move pipe: Pipeline) {
+        let Pipeline { raw } = move pipe
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_pipeline
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_pipeline(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn cmd_begin_render_pass(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        rp: RenderPass,
+        fb: Framebuffer,
+        area: Rect2DDesc,
+        clear_color: ClearColor,
+        clear_depth: Option<f32>,
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_begin_render_pass, "vkCmdBeginRenderPass")?
+        let clears: Vec<vk.raw.ClearValue> = [encode_clear_color(clear_color)]
+        if clear_depth is .Some(d) {
+            clears.push(encode_clear_depth(d))
+        }
+        let rp_begin: Vec<vk.raw.RenderPassBeginInfo> = [vk.raw.RenderPassBeginInfo {
+            render_pass: vk.raw.RawRenderPass { raw: rp.raw }
+            framebuffer: vk.raw.RawFramebuffer { raw: fb.raw }
+            render_area: vk.raw.Rect2D {
+                offset: vk.raw.Offset2D { x: area.x, y: area.y }
+                extent: vk.raw.Extent2D { width: area.width, height: area.height }
+            }
+            clear_value_count: clears.len().to_u32()
+            p_clear_values: VkShim.addr_clear_val(clears)
+        }]
+        vk.raw.VkIndirect.vk_cmd_begin_render_pass(fp, rec.raw, VkShim.addr_rp_begin(rp_begin), vk.raw.SUBPASS_CONTENTS_INLINE.raw)
+        keep(clears)
+        keep(rp_begin)
+    }
+
+    fn cmd_end_render_pass(dev: Device, mut rec: RecordingCommandBuffer) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_end_render_pass, "vkCmdEndRenderPass")?
+        vk.raw.VkIndirect.vk_cmd_end_render_pass(fp, rec.raw)
+    }
+
+    fn cmd_bind_graphics_pipeline(dev: Device, mut rec: RecordingCommandBuffer, pipe: Pipeline) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_bind_pipeline, "vkCmdBindPipeline")?
+        vk.raw.VkIndirect.vk_cmd_bind_pipeline(fp, rec.raw, vk.raw.PIPELINE_BIND_POINT_GRAPHICS.raw, pipe.raw)
+    }
+
+    fn cmd_set_viewport(dev: Device, mut rec: RecordingCommandBuffer, vp: ViewportDesc) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_set_viewport, "vkCmdSetViewport")?
+        let vp_buf: Vec<vk.raw.Viewport> = [vk.raw.Viewport {
+            x: vp.x
+            y: vp.y
+            width: vp.width
+            height: vp.height
+            min_depth: vp.min_depth
+            max_depth: vp.max_depth
+        }]
+        vk.raw.VkIndirect.vk_cmd_set_viewport(fp, rec.raw, 0u32, 1u32, VkShim.addr_viewport(vp_buf))
+        keep(vp_buf)
+    }
+
+    fn cmd_set_scissor(dev: Device, mut rec: RecordingCommandBuffer, sc: Rect2DDesc) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_set_scissor, "vkCmdSetScissor")?
+        let sc_buf: Vec<vk.raw.Rect2D> = [vk.raw.Rect2D {
+            offset: vk.raw.Offset2D { x: sc.x, y: sc.y }
+            extent: vk.raw.Extent2D { width: sc.width, height: sc.height }
+        }]
+        vk.raw.VkIndirect.vk_cmd_set_scissor(fp, rec.raw, 0u32, 1u32, VkShim.addr_rect2d(sc_buf))
+        keep(sc_buf)
+    }
+
+    fn cmd_bind_vertex_buffer(dev: Device, mut rec: RecordingCommandBuffer, binding: u32, buf: Buffer, offset: u64) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?
+        let b_buf: Vec<u64> = [buf.raw]
+        let o_buf: Vec<u64> = [offset]
+        vk.raw.VkIndirect.vk_cmd_bind_vertex_buffers(fp, rec.raw, binding, 1u32, VkShim.addr_u64s(b_buf), VkShim.addr_u64s(o_buf))
+        keep(b_buf)
+        keep(o_buf)
+    }
+
+    fn cmd_bind_index_buffer(dev: Device, mut rec: RecordingCommandBuffer, buf: Buffer, offset: u64, index_type: vk.raw.IndexType) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?
+        vk.raw.VkIndirect.vk_cmd_bind_index_buffer(fp, rec.raw, buf.raw, offset, index_type.raw)
+    }
+
+    fn cmd_push_constants(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        layout: PipelineLayout,
+        stage_flags: vk.raw.ShaderStageFlags,
+        offset: u32,
+        data: [u8],
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_push_constants, "vkCmdPushConstants")?
+        if data.is_empty() { return }
+        let buf: Vec<u8> = Vec.with_capacity(data.len())
+        for i in 0..data.len() {
+            buf.push(data[i])
+        }
+        vk.raw.VkIndirect.vk_cmd_push_constants(fp, rec.raw, layout.raw, stage_flags.raw, offset, buf.len().to_u32(), VkShim.addr_u8s(buf))
+        keep(buf)
+    }
+
+    fn cmd_draw(dev: Device, mut rec: RecordingCommandBuffer, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_draw, "vkCmdDraw")?
+        vk.raw.VkIndirect.vk_cmd_draw(fp, rec.raw, vertex_count, instance_count, first_vertex, first_instance)
+    }
+
+    fn cmd_draw_indexed(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        first_instance: u32,
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_draw_indexed, "vkCmdDrawIndexed")?
+        vk.raw.VkIndirect.vk_cmd_draw_indexed(fp, rec.raw, index_count, instance_count, first_index, vertex_offset, first_instance)
     }
 }

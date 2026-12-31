@@ -1,0 +1,433 @@
+namespace vk
+
+priv fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn has_all_extensions(offered: Vec<ExtensionInfo>, required: Vec<str>) -> bool {
+    for req in required {
+        let found = for ext in offered {
+            if ext.name == req { break true }
+        } else {
+            false
+        }
+        if !found { return false }
+    }
+    true
+}
+
+/// Selects the best physical device supporting `required_extensions`, graphics, and presentation
+/// to `surface` (preferring discrete > integrated > virtual > CPU > other).
+pub fn select_physical_device_for_surface(
+    inst: Instance,
+    surface: Surface,
+    required_extensions: Vec<str>,
+) -> (DeviceSelection, PhysicalDeviceInfo) needs { Vk } fails { Error } {
+    let devices = Vk.enumerate_physical_devices(inst)?
+    if devices.is_empty() {
+        fail Error.NotSupported { feature: "no Vulkan physical devices found" }
+    }
+
+    let found = false
+    let best_rank = 0u32
+    let best_sel = DeviceSelection { pdev: devices[0] }
+    let best_info = PhysicalDeviceInfo {}
+
+    for i in 0..devices.len() {
+        let pdev = devices[i]
+        if !required_extensions.is_empty() {
+            let exts = Vk.device_extensions(inst, pdev)?
+            if !has_all_extensions(exts, required_extensions) {
+                continue
+            }
+        }
+        let qfs = Vk.queue_family_properties(inst, pdev)?
+        let gfx_opt: Option<u32> = .None
+        let xfer_dedicated_opt: Option<u32> = .None
+        let xfer_any_opt: Option<u32> = .None
+        for fam in qfs {
+            if fam.queue_count == 0u32 { continue }
+            let has_gfx = fam.flags.contains(vk.raw.QUEUE_GRAPHICS_BIT)
+            let has_xfer = fam.flags.contains(vk.raw.QUEUE_TRANSFER_BIT)
+            if has_gfx && gfx_opt is .None {
+                let can_present = Vk.surface_support(inst, pdev, fam.index, surface)?
+                if can_present {
+                    gfx_opt = .Some(fam.index)
+                }
+            }
+            if has_xfer && !has_gfx && xfer_dedicated_opt is .None {
+                xfer_dedicated_opt = .Some(fam.index)
+            }
+            if has_xfer && xfer_any_opt is .None {
+                xfer_any_opt = .Some(fam.index)
+            }
+        }
+        if gfx_opt is .Some(gfx_fam) {
+            let info = Vk.physical_device_info(inst, pdev)?
+            let r = info.kind.rank()
+            if !found || r > best_rank {
+                let xfer_fam = match xfer_dedicated_opt {
+                    .Some(idx) => idx
+                    .None => match xfer_any_opt {
+                        .Some(idx) => idx
+                        .None => gfx_fam
+                    }
+                }
+                found = true
+                best_rank = r
+                best_sel = DeviceSelection {
+                    pdev
+                    graphics_family: gfx_fam
+                    present_family: gfx_fam
+                    transfer_family: xfer_fam
+                }
+                best_info = move info
+            }
+        }
+    }
+
+    if !found {
+        fail Error.NotSupported { feature: "no suitable Vulkan GPU for surface presentation" }
+    }
+    (best_sel, best_info)
+}
+
+priv fn destroy_views(dev: Device, move views: Vec<ImageView>) needs { Vk } {
+    if views.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let v = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            Vk.destroy_image_view(dev, move v)
+        }
+        destroy_views(dev, move non_empty)
+    }
+}
+
+priv fn destroy_framebuffers(dev: Device, move fbs: Vec<Framebuffer>) needs { Vk } {
+    if fbs.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let fb = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            Vk.destroy_framebuffer(dev, move fb)
+        }
+        destroy_framebuffers(dev, move non_empty)
+    }
+}
+
+priv fn destroy_semaphores(dev: Device, move sems: Vec<Semaphore>) needs { Vk } {
+    if sems.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let sem = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            Vk.destroy_semaphore(dev, move sem)
+        }
+        destroy_semaphores(dev, move non_empty)
+    }
+}
+
+priv fn destroy_fences(dev: Device, move fences: Vec<Fence>) needs { Vk } {
+    if fences.into_empty() is .Err(non_empty) {
+        while !non_empty.is_empty_linear() {
+            let f = non_empty.pop_linear() catch { std.NotFound { .. } => break }
+            Vk.destroy_fence(dev, move f)
+        }
+        destroy_fences(dev, move non_empty)
+    }
+}
+
+priv fn pick_surface_format(formats: Vec<SurfaceFormat>, preferred: vk.raw.Format) -> SurfaceFormat {
+    for sf in formats {
+        if sf.format == preferred && sf.color_space == vk.raw.COLOR_SPACE_SRGB_NONLINEAR_KHR {
+            return sf
+        }
+    }
+    if !formats.is_empty() {
+        formats[0]
+    } else {
+        SurfaceFormat { format: preferred, color_space: vk.raw.COLOR_SPACE_SRGB_NONLINEAR_KHR }
+    }
+}
+
+priv fn pick_present_mode(modes: Vec<vk.raw.PresentModeKHR>, preferred: vk.raw.PresentModeKHR) -> vk.raw.PresentModeKHR {
+    for m in modes {
+        if m == preferred { return m }
+    }
+    vk.raw.PRESENT_MODE_FIFO_KHR
+}
+
+priv fn pick_composite_alpha(supported: vk.raw.CompositeAlphaFlagsKHR) -> vk.raw.CompositeAlphaFlagsKHR {
+    if supported.contains(vk.raw.COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
+        vk.raw.COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    } else if (supported.raw & 8u32) != 0u32 {
+        vk.raw.CompositeAlphaFlagsKHR { raw: 8u32 }
+    } else if (supported.raw & 2u32) != 0u32 {
+        vk.raw.CompositeAlphaFlagsKHR { raw: 2u32 }
+    } else {
+        vk.raw.COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    }
+}
+
+priv fn create_swapchain_parts(
+    inst: Instance,
+    pdev: PhysicalDevice,
+    dev: Device,
+    surface: Surface,
+    width: u32,
+    height: u32,
+    rp: Option<view RenderPass>,
+    preferred_format: vk.raw.Format,
+    preferred_mode: vk.raw.PresentModeKHR,
+    image_usage: vk.raw.ImageUsageFlags,
+    old_handle: Option<view SwapchainHandle>,
+) -> (SwapchainHandle, SurfaceFormat, Extent2D, vk.raw.ImageUsageFlags, Vec<SwapchainImage>, Vec<ImageView>, Vec<Framebuffer>) needs { Vk } fails { Error } {
+    let caps = Vk.surface_capabilities(inst, pdev, surface)?
+    let formats = Vk.surface_formats(inst, pdev, surface)?
+    let modes = Vk.surface_present_modes(inst, pdev, surface)?
+
+    let chosen_format = pick_surface_format(formats, preferred_format)
+    let chosen_mode = pick_present_mode(modes, preferred_mode)
+
+    let min_images = caps.min_image_count + 1u32
+    if caps.max_image_count != 0u32 && min_images > caps.max_image_count {
+        min_images = caps.max_image_count
+    }
+
+    let extent = if caps.current_extent.width == 0xFFFF_FFFFu32 {
+        Extent2D {
+            width: clamp_u32(width, caps.min_image_extent.width, caps.max_image_extent.width)
+            height: clamp_u32(height, caps.min_image_extent.height, caps.max_image_extent.height)
+        }
+    } else {
+        caps.current_extent
+    }
+
+    let granted_usage = vk.raw.ImageUsageFlags { raw: image_usage.raw & caps.supported_usage_flags.raw }
+    let desc = SwapchainDesc {
+        min_image_count: min_images
+        format: chosen_format.format
+        color_space: chosen_format.color_space
+        extent
+        image_usage: granted_usage
+        pre_transform: caps.current_transform
+        composite_alpha: pick_composite_alpha(caps.supported_composite_alpha)
+        present_mode: chosen_mode
+        clipped: true
+    }
+
+    let handle = Vk.create_swapchain(dev, surface, desc, old_handle)?
+    errdefer Vk.destroy_swapchain(dev, move handle)
+
+    let images = Vk.swapchain_images(dev, handle)?
+    let views: Vec<ImageView> = Vec.new_linear()
+    errdefer destroy_views(dev, move views)
+
+    for i in 0..images.len() {
+        let v = Vk.create_swapchain_image_view(dev, images[i], ImageViewDesc {
+            format: chosen_format.format
+            aspect_mask: vk.raw.IMAGE_ASPECT_COLOR_BIT
+        })?
+        views.push_linear(move v)
+    }
+
+    let fbs: Vec<Framebuffer> = Vec.new_linear()
+    errdefer destroy_framebuffers(dev, move fbs)
+
+    if rp is .Some(render_pass) {
+        let vv = views.view_linear()
+        for i in 0..vv.len() {
+            let fb = Vk.create_framebuffer(dev, render_pass, vv[i], .None, FramebufferDesc {
+                width: extent.width
+                height: extent.height
+                layers: 1u32
+            })?
+            fbs.push_linear(move fb)
+        }
+    }
+
+    (handle, chosen_format, extent, granted_usage, images, views, fbs)
+}
+
+/// High-level owning swapchain managing images, image views, and optional framebuffers.
+pub linear struct Swapchain {
+    priv handle: SwapchainHandle
+    priv format: SurfaceFormat
+    priv extent: Extent2D
+    priv image_usage: vk.raw.ImageUsageFlags
+    priv images: Vec<SwapchainImage>
+    priv views: Vec<ImageView>
+    priv framebuffers: Vec<Framebuffer>
+}
+
+pub fn Swapchain.create(
+    inst: Instance,
+    pdev: PhysicalDevice,
+    dev: Device,
+    surface: Surface,
+    width: u32,
+    height: u32,
+    rp: Option<view RenderPass>,
+    preferred_format: vk.raw.Format,
+    preferred_mode: vk.raw.PresentModeKHR,
+    image_usage: vk.raw.ImageUsageFlags,
+) -> Swapchain needs { Vk } fails { Error } {
+    let parts = create_swapchain_parts(
+        inst, pdev, dev, surface, width, height, rp,
+        preferred_format, preferred_mode, image_usage, .None,
+    )?
+    Swapchain {
+        handle: parts.0
+        format: parts.1
+        extent: parts.2
+        image_usage: parts.3
+        images: parts.4
+        views: parts.5
+        framebuffers: parts.6
+    }
+}
+
+pub fn Swapchain.build_framebuffers(move sc: Swapchain, dev: Device, rp: RenderPass) -> Swapchain needs { Vk } fails { Error } {
+    let Swapchain { handle, format, extent, image_usage, images, views, framebuffers } = move sc
+    errdefer Vk.destroy_swapchain(dev, move handle)
+    errdefer destroy_views(dev, move views)
+    destroy_framebuffers(dev, move framebuffers)
+    let fbs: Vec<Framebuffer> = Vec.new_linear()
+    errdefer destroy_framebuffers(dev, move fbs)
+    let vv = views.view_linear()
+    for i in 0..vv.len() {
+        let fb = Vk.create_framebuffer(dev, rp, vv[i], .None, FramebufferDesc {
+            width: extent.width
+            height: extent.height
+            layers: 1u32
+        })?
+        fbs.push_linear(move fb)
+    }
+    Swapchain { handle, format, extent, image_usage, images, views, framebuffers: fbs }
+}
+
+pub fn Swapchain.recreate(
+    move sc: Swapchain,
+    inst: Instance,
+    pdev: PhysicalDevice,
+    dev: Device,
+    surface: Surface,
+    width: u32,
+    height: u32,
+    rp: RenderPass,
+) -> Swapchain needs { Vk } fails { Error } {
+    let Swapchain { handle, format, extent: _, image_usage, images: _, views, framebuffers } = move sc
+    errdefer Vk.destroy_swapchain(dev, move handle)
+    destroy_framebuffers(dev, move framebuffers)
+    destroy_views(dev, move views)
+    Vk.device_wait_idle(dev)?
+
+    let parts = create_swapchain_parts(
+        inst, pdev, dev, surface, width, height, .Some(rp),
+        format.format, vk.raw.PRESENT_MODE_FIFO_KHR, image_usage, .Some(handle),
+    )?
+    Vk.destroy_swapchain(dev, move handle)
+    Swapchain {
+        handle: parts.0
+        format: parts.1
+        extent: parts.2
+        image_usage: parts.3
+        images: parts.4
+        views: parts.5
+        framebuffers: parts.6
+    }
+}
+
+pub fn Swapchain.image_count(sc: Swapchain) -> u32 { sc.images.len().to_u32() }
+pub fn Swapchain.extent(sc: Swapchain) -> Extent2D { sc.extent }
+pub fn Swapchain.format(sc: Swapchain) -> SurfaceFormat { sc.format }
+pub fn Swapchain.handle(sc: Swapchain) -> view SwapchainHandle from { sc } { sc.handle }
+pub fn Swapchain.framebuffer(sc: Swapchain, index: u32) -> view Framebuffer from { sc } {
+    let fbs = sc.framebuffers.view_linear()
+    fbs[index.to_u64()]
+}
+
+pub fn Swapchain.destroy(dev: Device, move sc: Swapchain) needs { Vk } {
+    let Swapchain { handle, format: _, extent: _, image_usage: _, images: _, views, framebuffers } = move sc
+    destroy_framebuffers(dev, move framebuffers)
+    destroy_views(dev, move views)
+    Vk.destroy_swapchain(dev, move handle)
+}
+
+/// Per-frame fences/acquire semaphores and per-swapchain-image present semaphores.
+pub linear struct FrameSync {
+    priv image_available: Vec<Semaphore>
+    priv render_finished: Vec<Semaphore>
+    priv fences: Vec<Fence>
+    priv frame_count: u32
+    priv current_frame: u32
+}
+
+pub fn FrameSync.create(dev: Device, frame_count: u32, image_count: u32) -> FrameSync needs { Vk } fails { Error } {
+    let fc = if frame_count == 0u32 { 2u32 } else { frame_count }
+    let ic = if image_count == 0u32 { fc } else { image_count }
+
+    let image_available: Vec<Semaphore> = Vec.new_linear()
+    errdefer destroy_semaphores(dev, move image_available)
+    let render_finished: Vec<Semaphore> = Vec.new_linear()
+    errdefer destroy_semaphores(dev, move render_finished)
+    let fences: Vec<Fence> = Vec.new_linear()
+    errdefer destroy_fences(dev, move fences)
+
+    for _i in 0u32..fc {
+        let sem = Vk.create_semaphore(dev)?
+        image_available.push_linear(move sem)
+        let fence = Vk.create_fence(dev, FenceDesc { signaled: true })?
+        fences.push_linear(move fence)
+    }
+    for _i in 0u32..ic {
+        let sem = Vk.create_semaphore(dev)?
+        render_finished.push_linear(move sem)
+    }
+
+    FrameSync {
+        image_available
+        render_finished
+        fences
+        frame_count: fc
+        current_frame: 0u32
+    }
+}
+
+pub fn FrameSync.frame_index(fs: FrameSync) -> u32 { fs.current_frame }
+
+pub fn FrameSync.acquire(mut fs: FrameSync, dev: Device, sc: SwapchainHandle) -> AcquireResult needs { Vk } fails { Error } {
+    let slot = fs.current_frame.to_u64()
+    let ok = Vk.wait_for_fence(dev, fs.fences.view_linear()[slot], 5_000_000_000u64)?
+    if !ok {
+        fail Error.Validation { message: "frame fence timed out" }
+    }
+    Vk.acquire_next_image(dev, sc, 5_000_000_000u64, .Some(fs.image_available.view_linear()[slot]), .None)?
+}
+
+pub fn FrameSync.submit_and_present(
+    mut fs: FrameSync,
+    dev: Device,
+    queue: Queue,
+    sc: SwapchainHandle,
+    image_index: u32,
+    exec: ExecutableCommandBuffer,
+) -> PresentResult needs { Vk } fails { Error } {
+    let slot = fs.current_frame.to_u64()
+    let img_slot = image_index.to_u64()
+    Vk.reset_fence(dev, fs.fences.view_linear()[slot])?
+    Vk.queue_submit_sync(
+        dev,
+        queue,
+        exec,
+        .Some(fs.image_available.view_linear()[slot]),
+        vk.raw.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .Some(fs.render_finished.view_linear()[img_slot]),
+        .Some(fs.fences.view_linear()[slot]),
+    )?
+    let pr = Vk.queue_present(dev, queue, sc, image_index, .Some(fs.render_finished.view_linear()[img_slot]))?
+    fs.current_frame = (fs.current_frame + 1u32) % fs.frame_count
+    pr
+}
+
+pub fn FrameSync.destroy(dev: Device, move fs: FrameSync) needs { Vk } {
+    let FrameSync { image_available, render_finished, fences, frame_count: _, current_frame: _ } = move fs
+    destroy_semaphores(dev, move image_available)
+    destroy_semaphores(dev, move render_finished)
+    destroy_fences(dev, move fences)
+}
