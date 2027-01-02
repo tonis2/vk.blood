@@ -760,6 +760,113 @@ pub fn MemoryAllocator.upload_from_stage(
     alloc.stage_upload_at(dev, buf.buffer, data, dst_offset, .None)?
 }
 
+/// Uploads tightly packed RGBA8 pixels into a 2D `Image`, transitioning its layout from
+/// `UNDEFINED` -> `TRANSFER_DST_OPTIMAL` -> `SHADER_READ_ONLY_OPTIMAL`.
+pub fn MemoryAllocator.stage_upload_image(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    dst: Image,
+    width: u32,
+    height: u32,
+    rgba: [u8],
+) needs { Vk } fails { Error } {
+    if width == 0u32 || height == 0u32 {
+        fail Error { kind: .Validation { message: "stage_upload_image requires non-zero dimensions" } }
+    }
+    let expected = width.to_u64() * height.to_u64() * 4u64
+    if rgba.len() != expected {
+        fail Error { kind: .Validation { message: "stage_upload_image RGBA byte length does not match width*height*4" } }
+    }
+    let host_props = vk.raw.MEMORY_PROPERTY_HOST_VISIBLE_BIT.with(vk.raw.MEMORY_PROPERTY_HOST_COHERENT_BIT)
+    let stage = alloc.new_buffer(dev, vk.raw.BUFFER_USAGE_TRANSFER_SRC_BIT, host_props, rgba.len(), .Some(rgba))?
+    let res = try {
+        let fence = Vk.create_fence(dev, FenceDesc {})?
+        defer Vk.destroy_fence(dev, move fence)
+
+        let cmd = Vk.allocate_command_buffer(dev, alloc.transfer_pool)?
+        let rec = Vk.begin_command_buffer(dev, move cmd, true)?
+        try {
+            Vk.cmd_image_barrier(
+                dev,
+                mut rec,
+                dst,
+                vk.raw.PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                vk.raw.PIPELINE_STAGE_TRANSFER_BIT,
+                ImageBarrierDesc {
+                    old_layout: vk.raw.IMAGE_LAYOUT_UNDEFINED
+                    new_layout: vk.raw.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                    src_access: vk.raw.ACCESS_NONE
+                    dst_access: vk.raw.ACCESS_TRANSFER_WRITE_BIT
+                },
+            )?
+            Vk.cmd_copy_buffer_to_image(
+                dev,
+                mut rec,
+                stage.buffer,
+                dst,
+                vk.raw.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                BufferImageCopyDesc { width, height },
+            )?
+            Vk.cmd_image_barrier(
+                dev,
+                mut rec,
+                dst,
+                vk.raw.PIPELINE_STAGE_TRANSFER_BIT,
+                vk.raw.PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                ImageBarrierDesc {
+                    old_layout: vk.raw.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                    new_layout: vk.raw.IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    src_access: vk.raw.ACCESS_TRANSFER_WRITE_BIT
+                    dst_access: vk.raw.ACCESS_SHADER_READ_BIT
+                },
+            )?
+            true
+        } catch {
+            e => {
+                if (try {
+                    let ex = Vk.end_command_buffer(dev, move rec)?
+                    let cb = Vk.reset_command_buffer(dev, move ex)?
+                    Vk.free_command_buffer(dev, alloc.transfer_pool, move cb)
+                    true
+                } catch {
+                    Error { .. } => false
+                }) {}
+                fail e
+            }
+        }
+        let exec = Vk.end_command_buffer(dev, move rec)?
+        let _ = try {
+            Vk.queue_submit_one(dev, alloc.transfer_queue, exec, .Some(fence))?
+            let done = Vk.wait_for_fence(dev, fence, 5_000_000_000u64)?
+            if !done {
+                fail Error { kind: .Validation { message: "image staging transfer fence timed out" } }
+            }
+            true
+        } catch {
+            e => {
+                if (try {
+                    let cb = Vk.reset_command_buffer(dev, move exec)?
+                    Vk.free_command_buffer(dev, alloc.transfer_pool, move cb)
+                    true
+                } catch {
+                    Error { .. } => false
+                }) {}
+                fail e
+            }
+        }
+        let reset = Vk.reset_command_buffer(dev, move exec)?
+        Vk.free_command_buffer(dev, alloc.transfer_pool, move reset)
+        true
+    } catch {
+        e => {
+            alloc.free_buffer(dev, move stage)
+            fail e
+        }
+    }
+    let _ = res
+    alloc.free_buffer(dev, move stage)
+}
+
 /// Allocates a buffer sized for `data`, serializes `data` via `GpuBytes`, and uploads it.
 pub fn MemoryAllocator.new_buffer_from<T: GpuBytes>(
     mut alloc: MemoryAllocator,

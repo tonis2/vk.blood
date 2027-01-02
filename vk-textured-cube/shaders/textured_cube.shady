@@ -1,0 +1,43 @@
+struct PushConstants @pushconstant
+{
+    float4x4 mvp;
+    float4x4 model;
+}
+
+PushConstants pc;
+
+Sampler2D albedo @set(0) @binding(0);
+
+struct VertexIn
+{
+    float3 pos;
+    float3 normal;
+    float2 uv;
+}
+
+struct Varyings
+{
+    float4 position @position;
+    float3 normal;
+    float2 uv;
+}
+
+fn Varyings vert(VertexIn input) @vertex
+{
+    Varyings output;
+    output.position = pc.mvp * float4(input.pos, 1.0);
+    output.normal = (pc.model * float4(input.normal, 0.0)).xyz;
+    output.uv = input.uv;
+    return output;
+}
+
+fn float4 frag(Varyings input) @fragment
+{
+    float4 texel = albedo.Sample(input.uv);
+    float3 base = mix(float3(0.10, 0.12, 0.16), texel.rgb, texel.a);
+    float3 n = normalize(input.normal);
+    float3 light_dir = normalize(float3(0.45, 0.75, 0.55));
+    float diff = max(dot(n, light_dir), 0.0);
+    float3 lit = base * (0.35 + 0.65 * diff);
+    return float4(lit, 1.0);
+}

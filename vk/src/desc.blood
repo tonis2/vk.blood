@@ -299,6 +299,7 @@ pub struct PushConstantRangeDesc {
 
 /// Descriptor for creating a `PipelineLayout`.
 pub struct PipelineLayoutDesc {
+    pub set_layouts: Vec<DescriptorSetLayoutRef> = []
     pub push_constants: Vec<PushConstantRangeDesc> = []
 }
 
@@ -371,4 +372,88 @@ pub struct DeviceSelection {
     pub graphics_family: u32 = 0u32
     pub present_family: u32 = 0u32
     pub transfer_family: u32 = 0u32
+}
+
+/// Descriptor for creating a `Sampler`.
+@derive(Copy)
+pub struct SamplerDesc {
+    pub mag_filter: vk.raw.Filter = vk.raw.FILTER_LINEAR
+    pub min_filter: vk.raw.Filter = vk.raw.FILTER_LINEAR
+    pub mipmap_mode: vk.raw.SamplerMipmapMode = vk.raw.SAMPLER_MIPMAP_MODE_LINEAR
+    pub address_mode_u: vk.raw.SamplerAddressMode = vk.raw.SAMPLER_ADDRESS_MODE_REPEAT
+    pub address_mode_v: vk.raw.SamplerAddressMode = vk.raw.SAMPLER_ADDRESS_MODE_REPEAT
+    pub address_mode_w: vk.raw.SamplerAddressMode = vk.raw.SAMPLER_ADDRESS_MODE_REPEAT
+    pub min_lod: f32 = 0.0f32
+    pub max_lod: f32 = 0.0f32
+    pub border_color: vk.raw.BorderColor = vk.raw.BORDER_COLOR_INT_OPAQUE_BLACK
+}
+
+/// One binding inside a `DescriptorSetLayoutDesc`.
+@derive(Copy)
+pub struct DescriptorSetLayoutBindingDesc {
+    pub binding: u32 = 0u32
+    pub descriptor_type: vk.raw.DescriptorType = vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+    pub descriptor_count: u32 = 1u32
+    pub stage_flags: vk.raw.ShaderStageFlags = vk.raw.SHADER_STAGE_FRAGMENT_BIT
+}
+
+/// Descriptor for creating a `DescriptorSetLayout`.
+pub struct DescriptorSetLayoutDesc {
+    pub bindings: Vec<DescriptorSetLayoutBindingDesc> = []
+}
+
+/// One descriptor pool quota entry.
+@derive(Copy)
+pub struct DescriptorPoolSizeDesc {
+    pub descriptor_type: vk.raw.DescriptorType = vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+    pub descriptor_count: u32 = 1u32
+}
+
+/// Descriptor for creating a `DescriptorPool`.
+pub struct DescriptorPoolDesc {
+    pub max_sets: u32 = 1u32
+    pub pool_sizes: Vec<DescriptorPoolSizeDesc> = []
+}
+
+/// Layout transition parameters for `Vk.cmd_image_barrier`.
+@derive(Copy)
+pub struct ImageBarrierDesc {
+    pub old_layout: vk.raw.ImageLayout = vk.raw.IMAGE_LAYOUT_UNDEFINED
+    pub new_layout: vk.raw.ImageLayout = vk.raw.IMAGE_LAYOUT_UNDEFINED
+    pub src_access: vk.raw.AccessFlags = vk.raw.ACCESS_NONE
+    pub dst_access: vk.raw.AccessFlags = vk.raw.ACCESS_NONE
+    pub aspect_mask: vk.raw.ImageAspectFlags = vk.raw.IMAGE_ASPECT_COLOR_BIT
+    pub base_mip_level: u32 = 0u32
+    pub level_count: u32 = 1u32
+    pub base_array_layer: u32 = 0u32
+    pub layer_count: u32 = 1u32
+}
+
+/// Region parameters for `Vk.cmd_copy_buffer_to_image`.
+@derive(Copy)
+pub struct BufferImageCopyDesc {
+    pub buffer_offset: u64 = 0u64
+    pub buffer_row_length: u32 = 0u32
+    pub buffer_image_height: u32 = 0u32
+    pub aspect_mask: vk.raw.ImageAspectFlags = vk.raw.IMAGE_ASPECT_COLOR_BIT
+    pub mip_level: u32 = 0u32
+    pub base_array_layer: u32 = 0u32
+    pub layer_count: u32 = 1u32
+    pub offset_x: i32 = 0i32
+    pub offset_y: i32 = 0i32
+    pub offset_z: i32 = 0i32
+    pub width: u32 = 1u32
+    pub height: u32 = 1u32
+    pub depth: u32 = 1u32
+}
+
+/// High-level descriptor for creating a sampled 2D `Texture`.
+@derive(Copy)
+pub struct TextureDesc {
+    pub width: u32 = 1u32
+    pub height: u32 = 1u32
+    pub format: vk.raw.Format = vk.raw.FORMAT_R8G8B8A8_UNORM
+    pub mag_filter: vk.raw.Filter = vk.raw.FILTER_LINEAR
+    pub min_filter: vk.raw.Filter = vk.raw.FILTER_LINEAR
+    pub address_mode: vk.raw.SamplerAddressMode = vk.raw.SAMPLER_ADDRESS_MODE_REPEAT
 }

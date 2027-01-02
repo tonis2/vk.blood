@@ -8,7 +8,7 @@ official Khronos Vulkan XML registry, covering **Vulkan 1.0 through 1.4** plus
 - **No link-time Vulkan SDK dependency**: opens the system loader at runtime (`dlopen`) and dispatches through Blood `@indirect` function tables, similar to `volk`.
 - **Effect-driven service & zero-GPU simulator**: code targets `service vk.Vk`, runnable on a real driver via `vk.Vk.Live` or on the pure in-memory `vk.Vk.Sim` + `vk.VkSimTape` layer for unit tests, fault injection, and property testing.
 - **Linear handles & typestate command buffers**: `Instance`, `Device`, `Buffer`, `Image`, `DeviceMemory`, `Fence`, `Semaphore`, `CommandPool`, `Surface`, `SwapchainHandle`, `ImageView`, `RenderPass`, `Framebuffer`, `ShaderModule`, `PipelineLayout`, and `Pipeline` are `linear` handles; command buffers progress through `CommandBuffer` -> `RecordingCommandBuffer` -> `ExecutableCommandBuffer`.
-- **WSI, graphics pipelines & presentation helpers**: surface adoption and capability queries, swapchains, render passes, framebuffers, shader modules, graphics pipelines, dynamic viewport/scissor/push constants, draw/submit/present commands, plus `vk.select_physical_device_for_surface`, `vk.Swapchain`, and `vk.FrameSync`.
+- **WSI, graphics pipelines & presentation helpers**: surface adoption and capability queries, swapchains, render passes, framebuffers, shader modules, graphics pipelines, samplers, descriptor sets, image barriers, buffer-to-image staging copies, dynamic viewport/scissor/push constants, draw/submit/present commands, plus `vk.select_physical_device_for_surface`, `vk.Swapchain`, `vk.FrameSync`, `vk.CommandRing`, and `vk.Texture`.
 - **Typed errors & struct defaults**: Vulkan error codes map to typed `fails { vk.Error }`; generated `@repr(C)` structs auto-populate `s_type` and zero-initialize optional fields.
 - **GPU memory allocator**: page-based `MemoryAllocator` and `BufferManager` with first-fit coalescing free lists, staging uploads, persistent mapping, image allocations, buffer device address (BDA) support, and deferred `free_later` / `sync` / `trim`.
 - **Typed GPU byte packing (`vk.GpuBytes`)**: explicit little-endian serialization for scalars, fixed arrays, tuples, and custom vertex/push-constant structs, backing `alloc.new_buffer_from`, `upload_buffer_from`, `push_buffer_from`, `upload_from_stage_of`, and `vk.cmd_push_constants_of`.
@@ -20,6 +20,7 @@ official Khronos Vulkan XML registry, covering **Vulkan 1.0 through 1.4** plus
 - [Basic usage](#basic-usage)
 - [WSI, graphics pipelines & helpers](#wsi-graphics-pipelines--helpers)
 - [Rotating 3D cube (`vk-cube`)](#rotating-3d-cube-vk-cube)
+- [Textured 3D cube (`vk-textured-cube`)](#textured-3d-cube-vk-textured-cube)
 - [Memory allocator](#memory-allocator)
 - [How commands are loaded](#how-commands-are-loaded)
 - [Project structure](#project-structure)
@@ -150,6 +151,7 @@ buffer typestate transitions, see [vk-demo/src/main.blood](vk-demo/src/main.bloo
 - **Swapchains & image views**: `create_swapchain`, `destroy_swapchain`, `swapchain_images`, `acquire_next_image`, `queue_present`, `create_swapchain_image_view`, `destroy_image_view`.
 - **Render passes & framebuffers**: `create_render_pass`, `destroy_render_pass`, `create_framebuffer`, `destroy_framebuffer`.
 - **Shaders & graphics pipelines**: `create_shader_module`, `destroy_shader_module`, `create_pipeline_layout`, `destroy_pipeline_layout`, `create_graphics_pipeline`, `destroy_pipeline`.
+- **Samplers, descriptors & image transfers**: `create_sampler`, `destroy_sampler`, `create_descriptor_set_layout`, `destroy_descriptor_set_layout`, `create_descriptor_pool`, `destroy_descriptor_pool`, `allocate_descriptor_set`, `update_descriptor_set_image`, `cmd_bind_descriptor_sets`, `cmd_image_barrier`, `cmd_copy_buffer_to_image`.
 - **Recording & presentation**: `cmd_begin_render_pass`, `cmd_end_render_pass`, `cmd_bind_graphics_pipeline`, `cmd_set_viewport`, `cmd_set_scissor`, `cmd_push_constants`, `cmd_bind_vertex_buffer`, `cmd_bind_index_buffer`, `cmd_draw`, `cmd_draw_indexed`, `queue_submit_sync`, `queue_present`.
 
 `vk/src/helpers.blood` layers owning helpers on top:
@@ -157,6 +159,7 @@ buffer typestate transitions, see [vk-demo/src/main.blood](vk-demo/src/main.bloo
 - **`vk.Swapchain`** — manages a `SwapchainHandle`, `SurfaceFormat`, `Extent2D`, swapchain images, `ImageView`s, and optional `Framebuffer`s, with `create`, in-place `build_framebuffers` and `recreate`, and `destroy`.
 - **`vk.FrameSync`** — manages per-frame fences/acquire semaphores and per-image present semaphores, with `frame_index`, `create`, `acquire`, `submit_and_present`, and `destroy` (deferring fence reset until `submit_and_present` so out-of-date swapchains never deadlock).
 - **`vk.CommandRing`** — owns a resettable `CommandPool` and per-frame reusable command-buffer slots, with `create`, `begin_slot`, `abort_slot`, `end_slot`, scoped `record`, and `destroy`.
+- **`vk.Texture`** — owns a device-local `ImageAlloc`, `ImageView`, and `Sampler`, uploaded from tightly packed RGBA8 bytes via `MemoryAllocator.stage_upload_image` (`Texture.from_rgba`, `image`, `image_view`, `sampler`, `destroy`).
 - **`vk.wait_idle_quiet`** — best-effort `device_wait_idle` helper intended for `defer` teardown.
 
 ---
@@ -165,7 +168,8 @@ buffer typestate transitions, see [vk-demo/src/main.blood](vk-demo/src/main.bloo
 
 `vk-cube` renders an interactive rotating colored 3D cube using:
 
-- `vk` (workspace dependency) for Vulkan rendering, `Swapchain`, `FrameSync`, and `MemoryAllocator`
+- `vk` (workspace dependency) for Vulkan rendering, `Swapchain`, `FrameSync`, `CommandRing`, and `MemoryAllocator`
+- `shady` from [`https://github.com/tonis2/shady.blood`](https://github.com/tonis2/shady.blood) to compile `vk-cube/shaders/cube.shady` to SPIR-V at runtime
 - `win` from [`https://github.com/tonis2/window.blood`](https://github.com/tonis2/window.blood) via `.Git` for cross-platform windowing and `VkSurfaceKHR` creation
 - Blood's first-party `math` package for `OrbitCamera` view/projection transforms
 
@@ -175,7 +179,7 @@ Run interactively (left-drag to orbit, scroll to zoom, Esc or close button to ex
 blood run vk_cube.main
 ```
 
-Run a bounded smoke test presenting 10 frames and exiting:
+Run a bounded smoke test presenting 10 frames and exiting (optional `--shader PATH` overrides `cube.shady`):
 
 ```bash
 blood run vk_cube.main -- --frames 10
@@ -186,6 +190,29 @@ blood run vk_cube.main -- --frames 10
 > ```bash
 > BLOOD_CC="$(realpath "$(which clang)")" blood run vk_cube.main
 > ```
+
+---
+
+## Textured 3D cube (`vk-textured-cube`)
+
+`vk-textured-cube` renders an interactive lit, textured 3D cube using:
+
+- `vk` (`Texture.from_rgba`, descriptor set layout/pool/set, image barriers, and `cmd_copy_buffer_to_image`)
+- `shady` to compile `vk-textured-cube/shaders/textured_cube.shady` (combined `Sampler2D` + push constants + directional lighting) at runtime
+- Blood's first-party `image` package to decode `vk-textured-cube/assets/texture.png` into RGBA8 bytes
+- `win` and `math` for windowing and `OrbitCamera` transforms
+
+Run interactively (optional `--texture PATH` and `--shader PATH` override the default assets):
+
+```bash
+blood run vk_textured_cube.main
+```
+
+Run a bounded smoke test presenting 10 frames and exiting:
+
+```bash
+blood run vk_textured_cube.main -- --frames 10
+```
 
 ---
 
@@ -240,8 +267,8 @@ Blood `@indirect` function tables:
 ## Project structure
 
 ```
-workspace.blood          Blood workspace definition (vk, vk-gen, vk-demo, vk-cube)
-package.lock             Pinned dependency lockfile (xml, math, win)
+workspace.blood          Blood workspace definition (vk, vk-gen, vk-demo, vk-cube, vk-textured-cube)
+package.lock             Pinned dependency lockfile (xml, math, image, shady, win)
 update-bindings.sh       Fetches latest Khronos vk.xml and regenerates vk/src/gen/
 vk/
   package.blood          Library manifest (name: "vk", version: "0.1.0", FFI shim config)
@@ -257,7 +284,7 @@ vk/
     service.blood        service vk.Vk, service vk.VkSimTape, and selection/buffer helpers
     live.blood           vk.Vk.Live runtime loader layer
     sim.blood            vk.Vk.Sim pure in-memory simulator and fault-injection layer
-    helpers.blood        select_physical_device_for_surface, Swapchain, FrameSync, CommandRing, wait_idle_quiet
+    helpers.blood        select_physical_device_for_surface, Swapchain, FrameSync, CommandRing, Texture, wait_idle_quiet
     allocator.blood      MemoryAllocator, MemoryPage, BufferAlloc, ImageAlloc, and typed `*_from`/`*_of` helpers
     bytes.blood          GpuBytes trait, to_gpu_bytes / to_gpu_bytes_slice, and cmd_push_constants_of
     bytes_tests.blood    GpuBytes and typed allocator/push-constant tests
@@ -278,12 +305,25 @@ vk-demo/
   package.blood          Demo manifest (vk_demo)
   src/main.blood         Live Vulkan demo exercising copy + MemoryAllocator + BufferManager
 vk-cube/
-  package.blood          Cube example manifest (vk_cube, depends on vk, math, win)
-  shaders/               GLSL sources, compile.sh, and compiled SPIR-V binaries
+  package.blood          Cube example manifest (vk_cube, depends on vk, math, shady, win)
+  shaders/
+    cube.shady           Shady vertex + fragment shader compiled at runtime
   src/
     camera.blood         OrbitCamera using math.Mat4 and PushConstants (GpuBytes)
-    shaders.blood        Embedded SPIR-V byte arrays
-    main.blood           Interactive rotating 3D Vulkan cube (--frames N supported)
+    shaders.blood        Runtime shady shader loader/compiler
+    shaders_tests.blood  Shader compilation test
+    main.blood           Interactive rotating 3D Vulkan cube (--frames N, --shader PATH)
+vk-textured-cube/
+  package.blood          Textured cube manifest (vk_textured_cube, depends on vk, math, image, shady, win)
+  assets/
+    texture.png          256x256 RGBA8 geometric emblem texture
+  shaders/
+    textured_cube.shady  Shady shader with Sampler2D, push constants, and diffuse lighting
+  src/
+    camera.blood         OrbitCamera and 128-byte MVP + model PushConstants (GpuBytes)
+    assets.blood         Runtime shady shader compiler and image PNG decoder
+    assets_tests.blood   Shader, PNG decode, and Vk.Sim textured pipeline tests
+    main.blood           Interactive textured 3D Vulkan cube (--frames N, --shader PATH, --texture PATH)
 ```
 
 ---

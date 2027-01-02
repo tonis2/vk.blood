@@ -41,9 +41,18 @@ struct SimCopyCmd {
     size: u64
 }
 
+@derive(Copy)
+struct SimImageCopyCmd {
+    src: u64
+    dst: u64
+    buffer_offset: u64
+    size: u64
+}
+
 struct SimCmdState {
     pool: u64
     copies: Vec<SimCopyCmd> = []
+    image_copies: Vec<SimImageCopyCmd> = []
 }
 
 struct SimState {
@@ -70,6 +79,10 @@ struct SimState {
     shader_modules: Map<u64, u64> = Map.new()
     pipeline_layouts: Map<u64, bool> = Map.new()
     pipelines: Map<u64, bool> = Map.new()
+    samplers: Map<u64, bool> = Map.new()
+    descriptor_set_layouts: Map<u64, bool> = Map.new()
+    descriptor_pools: Map<u64, Vec<u64>> = Map.new()
+    descriptor_sets: Map<u64, u64> = Map.new()
 }
 
 priv fn alloc_id(mut s: SimState) -> u64 {
@@ -583,7 +596,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
                     fail e
                 }
             }
-            s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [] })
+            s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [], image_copies: [] })
             s.ops.push(.BeginCommandBuffer { cmd: raw, one_time: one_time_submit })
         }
         RecordingCommandBuffer { raw, pool_raw }
@@ -632,7 +645,7 @@ pub layer Vk.Sim(): Vk, VkSimTape {
                 let _ = s.cmd_buffers.remove(raw)
                 fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
-            s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [] })
+            s.cmd_buffers.insert(raw, SimCmdState { pool: pool_raw, copies: [], image_copies: [] })
             s.ops.push(.ResetCommandBuffer { cmd: raw })
         }
         CommandBuffer { raw, pool_raw }
@@ -669,6 +682,31 @@ pub layer Vk.Sim(): Vk, VkSimTape {
                     dst_mem[dst_base + i] = staged[i]
                 }
                 s.memories.insert(dst_b.bound_mem, move dst_mem)
+            }
+            for ic in cb.image_copies {
+                let src_b = s.buffers.get_cloned(ic.src) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: ic.src } }
+                let dst_i = s.images.get_cloned(ic.dst) ?? fail Error { kind: .InvalidHandle { kind: "Image", id: ic.dst } }
+                if src_b.bound_mem == 0u64 || dst_i.bound_mem == 0u64 {
+                    fail Error { kind: .Validation { message: "image copy resource not bound to memory" } }
+                }
+                if ic.buffer_offset > src_b.size || ic.size > src_b.size - ic.buffer_offset {
+                    fail Error { kind: .Validation { message: "src buffer range exceeds buffer size" } }
+                }
+                if ic.size > dst_i.size {
+                    fail Error { kind: .Validation { message: "dst image range exceeds image size" } }
+                }
+                let src_base = src_b.bound_offset + ic.buffer_offset
+                let dst_base = dst_i.bound_offset
+                let staged: Vec<u8> = Vec.with_capacity(ic.size)
+                let src_mem = s.memories.get_view(src_b.bound_mem) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: src_b.bound_mem } }
+                for i in 0..ic.size {
+                    staged.push(src_mem[src_base + i])
+                }
+                let dst_mem = s.memories.get_cloned(dst_i.bound_mem) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: dst_i.bound_mem } }
+                for i in 0..ic.size {
+                    dst_mem[dst_base + i] = staged[i]
+                }
+                s.memories.insert(dst_i.bound_mem, move dst_mem)
             }
             let fence_raw = match fence {
                 .Some(f) => {
@@ -864,6 +902,9 @@ pub layer Vk.Sim(): Vk, VkSimTape {
     fn live_shader_modules() -> u64 { state.with { s => s.shader_modules.len() } }
     fn live_pipeline_layouts() -> u64 { state.with { s => s.pipeline_layouts.len() } }
     fn live_pipelines() -> u64 { state.with { s => s.pipelines.len() } }
+    fn live_samplers() -> u64 { state.with { s => s.samplers.len() } }
+    fn live_descriptor_set_layouts() -> u64 { state.with { s => s.descriptor_set_layouts.len() } }
+    fn live_descriptor_pools() -> u64 { state.with { s => s.descriptor_pools.len() } }
 
     fn queue_submit_sync(
         dev: Device,
@@ -897,6 +938,31 @@ pub layer Vk.Sim(): Vk, VkSimTape {
                     dst_mem[dst_base + copy.dst_offset + i] = slice[i]
                 }
                 s.memories.insert(dst_mem_id, move dst_mem)
+            }
+            for ic in cb.image_copies {
+                let src_b = s.buffers.get_cloned(ic.src) ?? fail Error { kind: .InvalidHandle { kind: "Buffer", id: ic.src } }
+                let dst_i = s.images.get_cloned(ic.dst) ?? fail Error { kind: .InvalidHandle { kind: "Image", id: ic.dst } }
+                if src_b.bound_mem == 0u64 || dst_i.bound_mem == 0u64 {
+                    fail Error { kind: .Validation { message: "image copy resource not bound to memory" } }
+                }
+                if ic.buffer_offset > src_b.size || ic.size > src_b.size - ic.buffer_offset {
+                    fail Error { kind: .Validation { message: "src buffer range exceeds buffer size" } }
+                }
+                if ic.size > dst_i.size {
+                    fail Error { kind: .Validation { message: "dst image range exceeds image size" } }
+                }
+                let src_base = src_b.bound_offset + ic.buffer_offset
+                let dst_base = dst_i.bound_offset
+                let staged: Vec<u8> = Vec.with_capacity(ic.size)
+                let src_mem = s.memories.get_view(src_b.bound_mem) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: src_b.bound_mem } }
+                for i in 0..ic.size {
+                    staged.push(src_mem[src_base + i])
+                }
+                let dst_mem = s.memories.remove(dst_i.bound_mem) ?? fail Error { kind: .InvalidHandle { kind: "DeviceMemory", id: dst_i.bound_mem } }
+                for i in 0..ic.size {
+                    dst_mem[dst_base + i] = staged[i]
+                }
+                s.memories.insert(dst_i.bound_mem, move dst_mem)
             }
             let fence_raw = match fence {
                 .Some(f) => {
@@ -1229,10 +1295,15 @@ pub layer Vk.Sim(): Vk, VkSimTape {
         }
     }
 
-    fn create_pipeline_layout(dev: Device, _desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
+    fn create_pipeline_layout(dev: Device, desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
         state.with { mut s =>
             if !s.devices.contains(dev.raw) {
                 fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            for sl in desc.set_layouts {
+                if !s.descriptor_set_layouts.contains(sl.raw) {
+                    fail Error { kind: .InvalidHandle { kind: "DescriptorSetLayout", id: sl.raw } }
+                }
             }
             let id = alloc_id(mut s)
             s.pipeline_layouts.insert(id, true)
@@ -1396,6 +1467,195 @@ pub layer Vk.Sim(): Vk, VkSimTape {
                 fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
             }
             s.ops.push(.CmdDrawIndexed { cmd: rec.raw, index_count, instance_count })
+        }
+    }
+
+    fn create_sampler(dev: Device, _desc: SamplerDesc) -> Sampler fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            maybe_fault(mut s, .CreateSampler)?
+            let id = alloc_id(mut s)
+            s.samplers.insert(id, true)
+            s.ops.push(.CreateSampler { device: dev.raw, handle: id })
+            Sampler { raw: id }
+        }
+    }
+
+    fn destroy_sampler(_dev: Device, move sampler: Sampler) {
+        let Sampler { raw } = move sampler
+        state.with { mut s =>
+            let _ = s.samplers.remove(raw)
+            s.ops.push(.DestroySampler { handle: raw })
+        }
+    }
+
+    fn create_descriptor_set_layout(dev: Device, _desc: DescriptorSetLayoutDesc) -> DescriptorSetLayout fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            maybe_fault(mut s, .CreateDescriptorSetLayout)?
+            let id = alloc_id(mut s)
+            s.descriptor_set_layouts.insert(id, true)
+            s.ops.push(.CreateDescriptorSetLayout { device: dev.raw, handle: id })
+            DescriptorSetLayout { raw: id }
+        }
+    }
+
+    fn destroy_descriptor_set_layout(_dev: Device, move layout: DescriptorSetLayout) {
+        let DescriptorSetLayout { raw } = move layout
+        state.with { mut s =>
+            let _ = s.descriptor_set_layouts.remove(raw)
+            s.ops.push(.DestroyDescriptorSetLayout { handle: raw })
+        }
+    }
+
+    fn create_descriptor_pool(dev: Device, _desc: DescriptorPoolDesc) -> DescriptorPool fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            maybe_fault(mut s, .CreateDescriptorPool)?
+            let id = alloc_id(mut s)
+            s.descriptor_pools.insert(id, [])
+            s.ops.push(.CreateDescriptorPool { device: dev.raw, handle: id })
+            DescriptorPool { raw: id }
+        }
+    }
+
+    fn destroy_descriptor_pool(_dev: Device, move pool: DescriptorPool) {
+        let DescriptorPool { raw } = move pool
+        state.with { mut s =>
+            if s.descriptor_pools.remove(raw) is .Some(sets) {
+                for sid in sets {
+                    let _ = s.descriptor_sets.remove(sid)
+                }
+            }
+            s.ops.push(.DestroyDescriptorPool { handle: raw })
+        }
+    }
+
+    fn allocate_descriptor_set(dev: Device, pool: DescriptorPool, layout: DescriptorSetLayout) -> DescriptorSet fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            if !s.descriptor_pools.contains(pool.raw) {
+                fail Error { kind: .InvalidHandle { kind: "DescriptorPool", id: pool.raw } }
+            }
+            if !s.descriptor_set_layouts.contains(layout.raw) {
+                fail Error { kind: .InvalidHandle { kind: "DescriptorSetLayout", id: layout.raw } }
+            }
+            maybe_fault(mut s, .AllocateDescriptorSet)?
+            let id = alloc_id(mut s)
+            let owned = s.descriptor_pools.remove(pool.raw) ?? []
+            owned.push(id)
+            s.descriptor_pools.insert(pool.raw, move owned)
+            s.descriptor_sets.insert(id, pool.raw)
+            s.ops.push(.AllocateDescriptorSet { pool: pool.raw, layout: layout.raw, handle: id })
+            DescriptorSet { raw: id }
+        }
+    }
+
+    fn update_descriptor_set_image(
+        dev: Device,
+        set: DescriptorSet,
+        binding: u32,
+        _descriptor_type: vk.raw.DescriptorType,
+        sampler: Sampler,
+        image_view: ImageView,
+        _image_layout: vk.raw.ImageLayout,
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            if !s.descriptor_sets.contains(set.raw) {
+                fail Error { kind: .InvalidHandle { kind: "DescriptorSet", id: set.raw } }
+            }
+            if !s.samplers.contains(sampler.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Sampler", id: sampler.raw } }
+            }
+            if !s.image_views.contains(image_view.raw) {
+                fail Error { kind: .InvalidHandle { kind: "ImageView", id: image_view.raw } }
+            }
+            s.ops.push(.UpdateDescriptorSetImage { set: set.raw, binding, sampler: sampler.raw, image_view: image_view.raw })
+        }
+    }
+
+    fn cmd_bind_descriptor_sets(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        layout: PipelineLayout,
+        first_set: u32,
+        sets: [DescriptorSet],
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            if !s.pipeline_layouts.contains(layout.raw) {
+                fail Error { kind: .InvalidHandle { kind: "PipelineLayout", id: layout.raw } }
+            }
+            if sets.is_empty() { return }
+            for i in 0..sets.len() {
+                if !s.descriptor_sets.contains(sets[i].raw) {
+                    fail Error { kind: .InvalidHandle { kind: "DescriptorSet", id: sets[i].raw } }
+                }
+            }
+            s.ops.push(.CmdBindDescriptorSets { cmd: rec.raw, layout: layout.raw, first_set, count: sets.len().to_u32() })
+        }
+    }
+
+    fn cmd_image_barrier(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        image: Image,
+        _src_stage: vk.raw.PipelineStageFlags,
+        _dst_stage: vk.raw.PipelineStageFlags,
+        barrier: ImageBarrierDesc,
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            if !s.images.contains(image.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Image", id: image.raw } }
+            }
+            s.ops.push(.CmdImageBarrier {
+                cmd: rec.raw
+                image: image.raw
+                old_layout: barrier.old_layout.raw
+                new_layout: barrier.new_layout.raw
+            })
+        }
+    }
+
+    fn cmd_copy_buffer_to_image(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        src: Buffer,
+        dst: Image,
+        _dst_layout: vk.raw.ImageLayout,
+        copy: BufferImageCopyDesc,
+    ) fails { Error } {
+        state.with { mut s =>
+            if !s.devices.contains(dev.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Device", id: dev.raw } }
+            }
+            if !s.buffers.contains(src.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Buffer", id: src.raw } }
+            }
+            if !s.images.contains(dst.raw) {
+                fail Error { kind: .InvalidHandle { kind: "Image", id: dst.raw } }
+            }
+            let size = copy.width.to_u64() * copy.height.to_u64() * copy.depth.to_u64() * 4u64
+            let cb = s.cmd_buffers.get_cloned(rec.raw) ?? fail Error { kind: .InvalidHandle { kind: "CommandBuffer", id: rec.raw } }
+            cb.image_copies.push(SimImageCopyCmd { src: src.raw, dst: dst.raw, buffer_offset: copy.buffer_offset, size })
+            s.cmd_buffers.insert(rec.raw, move cb)
+            s.ops.push(.CmdCopyBufferToImage { cmd: rec.raw, src: src.raw, dst: dst.raw, width: copy.width, height: copy.height })
         }
     }
 

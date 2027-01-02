@@ -1,0 +1,136 @@
+namespace vk_textured_cube
+
+test "textured_cube.shady compiles cleanly with vert and frag entry points" {
+    provide { std.sys.Host } {
+        let compiled = compile_textured_cube_shader(.None)?
+        assert compiled.warnings.is_empty()
+        assert !compiled.words.is_empty()
+        assert compiled.words[0] == 0x07230203u32
+
+        let has_vert = for ep in compiled.entry_points {
+            if ep.name == "vert" && ep.stage == .Vertex { break true }
+        } else {
+            false
+        }
+        let has_frag = for ep in compiled.entry_points {
+            if ep.name == "frag" && ep.stage == .Fragment { break true }
+        } else {
+            false
+        }
+        assert has_vert
+        assert has_frag
+    }
+}
+
+test "texture.png decodes to 256x256 RGBA8" {
+    provide { std.sys.Host } {
+        let img = load_texture_image(.None)?
+        assert img.w == 256u32
+        assert img.h == 256u32
+        assert img.pixels.len() == 256u64 * 256u64 * 4u64
+    }
+}
+
+test "sim textured cube pipeline setup and draw leak nothing" {
+    let compiled = provide { std.sys.Host } {
+        compile_textured_cube_shader(.None)?
+    }
+    let img = provide { std.sys.Host } {
+        load_texture_image(.None)?
+    }
+    provide { vk.Vk.Sim } {
+        let inst = vk.Vk.create_instance(vk.InstanceDesc {})?
+        defer vk.Vk.destroy_instance(move inst)
+        let surface = vk.Vk.adopt_surface(inst, 99u64)?
+        defer vk.Vk.destroy_surface(inst, move surface)
+        let picked = vk.select_physical_device_for_surface(inst, surface, [])?
+        let sel = picked.0
+        let mp = vk.Vk.memory_properties(inst, sel.pdev)?
+        let dev = vk.Vk.create_device(inst, sel.pdev, vk.DeviceDesc {
+            queues: [vk.QueueRequest { family_index: sel.graphics_family, priorities: [1.0] }]
+        })?
+        defer vk.Vk.destroy_device(move dev)
+        let queue = vk.Vk.get_device_queue(dev, sel.graphics_family, 0u32)?
+        let rp = vk.Vk.create_render_pass(dev, vk.RenderPassDesc {
+            color_attachment: vk.ColorAttachmentDesc { format: vk.raw.FORMAT_B8G8R8A8_UNORM }
+        })?
+        defer vk.Vk.destroy_render_pass(dev, move rp)
+        let sc = vk.Swapchain.create(
+            inst, sel.pdev, dev, surface, 800u32, 600u32, .Some(rp),
+            vk.raw.FORMAT_B8G8R8A8_UNORM, vk.raw.PRESENT_MODE_FIFO_KHR,
+            vk.raw.IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        )?
+        defer vk.Swapchain.destroy(dev, move sc)
+        let alloc = vk.MemoryAllocator.open(dev, vk.MemoryAllocatorConfig {
+            mem_props: mp
+            transfer_queue: queue
+            transfer_queue_family: sel.graphics_family
+            default_page_size: 1_048_576u64
+            frames_in_flight: 2u32
+        })?
+        defer vk.MemoryAllocator.destroy(dev, move alloc)
+
+        let tex = vk.Texture.from_rgba(mut alloc, dev, vk.TextureDesc {
+            width: img.w
+            height: img.h
+            format: vk.raw.FORMAT_R8G8B8A8_UNORM
+        }, img.pixels)?
+        defer vk.Texture.destroy(mut alloc, dev, move tex)
+
+        let dsl = vk.Vk.create_descriptor_set_layout(dev, vk.DescriptorSetLayoutDesc {
+            bindings: [vk.DescriptorSetLayoutBindingDesc {
+                binding: 0u32
+                descriptor_type: vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                descriptor_count: 1u32
+                stage_flags: vk.raw.SHADER_STAGE_FRAGMENT_BIT
+            }]
+        })?
+        defer vk.Vk.destroy_descriptor_set_layout(dev, move dsl)
+        let pool = vk.Vk.create_descriptor_pool(dev, vk.DescriptorPoolDesc {
+            max_sets: 1u32
+            pool_sizes: [vk.DescriptorPoolSizeDesc {
+                descriptor_type: vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                descriptor_count: 1u32
+            }]
+        })?
+        defer vk.Vk.destroy_descriptor_pool(dev, move pool)
+        let ds = vk.Vk.allocate_descriptor_set(dev, pool, dsl)?
+        vk.Vk.update_descriptor_set_image(
+            dev, ds, 0u32, vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            tex.sampler(), tex.image_view(), vk.raw.IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        )?
+
+        let shader_mod = vk.Vk.create_shader_module(dev, compiled.words)?
+        defer vk.Vk.destroy_shader_module(dev, move shader_mod)
+        let layout = vk.Vk.create_pipeline_layout(dev, vk.PipelineLayoutDesc {
+            set_layouts: [dsl.as_ref()]
+            push_constants: [vk.PushConstantRangeDesc {
+                stage_flags: vk.raw.SHADER_STAGE_VERTEX_BIT
+                offset: 0u32
+                size: vk.GpuBytes.gpu_stride<PushConstants>().to_u32()
+            }]
+        })?
+        defer vk.Vk.destroy_pipeline_layout(dev, move layout)
+        let pipe = vk.Vk.create_graphics_pipeline(dev, rp, layout, shader_mod, shader_mod, vk.GraphicsPipelineDesc {
+            vertex_entry: "vert"
+            fragment_entry: "frag"
+            vertex_bindings: [vk.VertexBindingDesc { binding: 0u32, stride: vk.GpuBytes.gpu_stride<Vertex>().to_u32() }]
+            vertex_attributes: [
+                vk.VertexAttributeDesc { location: 0u32, binding: 0u32, format: vk.raw.FORMAT_R32G32B32_SFLOAT, offset: 0u32 },
+                vk.VertexAttributeDesc { location: 1u32, binding: 0u32, format: vk.raw.FORMAT_R32G32B32_SFLOAT, offset: 12u32 },
+                vk.VertexAttributeDesc { location: 2u32, binding: 0u32, format: vk.raw.FORMAT_R32G32_SFLOAT, offset: 24u32 },
+            ]
+        })?
+        defer vk.Vk.destroy_pipeline(dev, move pipe)
+
+        let cmds = vk.CommandRing.create(dev, sel.graphics_family, 1u32)?
+        defer vk.CommandRing.destroy(dev, move cmds)
+        let _exec = cmds.record(dev, 0u32, true) { rec =>
+            vk.Vk.cmd_begin_render_pass(dev, mut rec, rp, sc.framebuffer(0u32), vk.Rect2DDesc { width: 800u32, height: 600u32 }, vk.ClearColor {}, .None)?
+            vk.Vk.cmd_bind_graphics_pipeline(dev, mut rec, pipe)?
+            vk.Vk.cmd_bind_descriptor_sets(dev, mut rec, layout, 0u32, [ds])?
+            vk.Vk.cmd_draw_indexed(dev, mut rec, 36u32, 1u32, 0u32, 0i32, 0u32)?
+            vk.Vk.cmd_end_render_pass(dev, mut rec)?
+        }?
+    }
+}

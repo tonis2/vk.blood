@@ -1,0 +1,72 @@
+namespace vk_textured_cube
+
+priv const DEG_TO_RAD: f32 = 0.0174532925
+
+@derive(Copy)
+pub struct OrbitCamera {
+    pub yaw_deg: f32 = 35.0
+    pub pitch_deg: f32 = 25.0
+    pub distance: f32 = 6.0
+    pub aspect: f32 = 1.3333334
+    pub fov_deg: f32 = 45.0
+}
+
+pub fn OrbitCamera.rotate(mut cam: OrbitCamera, dx: f32, dy: f32) {
+    cam.yaw_deg += dx * 0.4
+    cam.pitch_deg += dy * 0.4
+    if cam.pitch_deg > 85.0 { cam.pitch_deg = 85.0 }
+    if cam.pitch_deg < -85.0 { cam.pitch_deg = -85.0 }
+}
+
+pub fn OrbitCamera.zoom(mut cam: OrbitCamera, delta: f32) {
+    cam.distance -= delta * 0.5
+    if cam.distance < 2.2 { cam.distance = 2.2 }
+    if cam.distance > 30.0 { cam.distance = 30.0 }
+}
+
+pub fn OrbitCamera.set_aspect(mut cam: OrbitCamera, width: f32, height: f32) {
+    if width > 0.0 && height > 0.0 {
+        cam.aspect = width / height
+    }
+}
+
+pub fn OrbitCamera.mvp_and_model(cam: OrbitCamera, spin_rad: f32) -> (math.Mat4, math.Mat4) {
+    let yaw = cam.yaw_deg * DEG_TO_RAD
+    let pitch = cam.pitch_deg * DEG_TO_RAD
+    let cp = std.f32.cos(pitch)
+    let eye = math.Vec3.new(
+        cam.distance * std.f32.sin(yaw) * cp,
+        cam.distance * std.f32.sin(pitch),
+        cam.distance * std.f32.cos(yaw) * cp,
+    )
+    let view = math.Mat4.look_at_rh(eye, math.Vec3.new(0.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0))
+    let proj = math.Mat4.perspective_rh_zo(cam.fov_deg * DEG_TO_RAD, cam.aspect, 0.1, 100.0)
+    // Vulkan clip-space Y points down.
+    proj.y_axis.y = -proj.y_axis.y
+    let model = math.Mat4.from_rotation_y(spin_rad).mul(math.Mat4.from_rotation_x(spin_rad * 0.45))
+    (proj.mul(view).mul(model), model)
+}
+
+priv fn write_mat4(m: math.Mat4, mut out: Vec<u8>) {
+    let cols: [f32; 16] = [
+        m.x_axis.x, m.x_axis.y, m.x_axis.z, m.x_axis.w,
+        m.y_axis.x, m.y_axis.y, m.y_axis.z, m.y_axis.w,
+        m.z_axis.x, m.z_axis.y, m.z_axis.z, m.z_axis.w,
+        m.w_axis.x, m.w_axis.y, m.w_axis.z, m.w_axis.w,
+    ]
+    vk.GpuBytes.write_gpu_bytes(cols, mut out)
+}
+
+/// Vertex-stage push constant payload holding column-major MVP and model matrices (128 bytes).
+pub struct PushConstants {
+    pub mvp: math.Mat4
+    pub model: math.Mat4
+}
+
+impl vk.GpuBytes for PushConstants {
+    fn gpu_stride() -> u64 { vk.GpuBytes.gpu_stride<[f32; 16]>() * 2 }
+    fn write_gpu_bytes(pc: PushConstants, mut out: Vec<u8>) {
+        write_mat4(pc.mvp, mut out)
+        write_mat4(pc.model, mut out)
+    }
+}

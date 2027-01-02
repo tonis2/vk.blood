@@ -70,22 +70,37 @@ priv fn cube_indices() -> Vec<u16> {
     ]
 }
 
-priv fn parse_max_frames(args: Vec<str>) -> u64 {
+priv struct CliOptions {
+    max_frames: u64 = 0
+    shader_path: Option<str> = .None
+}
+
+priv fn parse_cli(args: Vec<str>) -> CliOptions {
+    let opts = CliOptions {}
     let i: u64 = 0
     while i < args.len() {
         if args[i] == "--frames" && i + 1 < args.len() {
-            let parsed = std.num.parse_u64(args[i + 1]) catch {
+            opts.max_frames = std.num.parse_u64(args[i + 1]) catch {
                 std.Malformed { .. } => 0
                 std.Overflow { .. } => 0
             }
-            return parsed
+            i += 2
+        } else if args[i] == "--shader" && i + 1 < args.len() {
+            opts.shader_path = .Some(args[i + 1].clone())
+            i += 2
+        } else {
+            i += 1
         }
-        i += 1
     }
-    0
+    opts
 }
 
-priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio } fails { win.Error, vk.Error, std.sys.IoError } {
+priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, std.sys.Stdio } fails { win.Error, vk.Error, shady.Error, std.sys.IoError, std.Malformed } {
+    let compiled = compile_cube_shader(opts.shader_path)?
+    for w in compiled.warnings {
+        std.sys.Stdio.eprintln(w.render())
+    }
+
     let window = win.WindowHost.open(win.WindowDesc {
         title: "Blood Vulkan Cube"
         width: 800
@@ -162,10 +177,8 @@ priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio }
     let ib = alloc.new_buffer_from(dev, vk.raw.BUFFER_USAGE_INDEX_BUFFER_BIT, vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT, indices)?
     defer alloc.free_buffer(dev, move ib)
 
-    let vert_mod = vk.Vk.create_shader_module(dev, vertex_spirv())?
-    defer vk.Vk.destroy_shader_module(dev, move vert_mod)
-    let frag_mod = vk.Vk.create_shader_module(dev, fragment_spirv())?
-    defer vk.Vk.destroy_shader_module(dev, move frag_mod)
+    let shader_mod = vk.Vk.create_shader_module(dev, compiled.words)?
+    defer vk.Vk.destroy_shader_module(dev, move shader_mod)
 
     let layout = vk.Vk.create_pipeline_layout(dev, vk.PipelineLayoutDesc {
         push_constants: [vk.PushConstantRangeDesc {
@@ -176,9 +189,9 @@ priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio }
     })?
     defer vk.Vk.destroy_pipeline_layout(dev, move layout)
 
-    let pipe = vk.Vk.create_graphics_pipeline(dev, rp, layout, vert_mod, frag_mod, vk.GraphicsPipelineDesc {
-        vertex_entry: "main"
-        fragment_entry: "main"
+    let pipe = vk.Vk.create_graphics_pipeline(dev, rp, layout, shader_mod, shader_mod, vk.GraphicsPipelineDesc {
+        vertex_entry: "vert"
+        fragment_entry: "frag"
         vertex_bindings: [vk.VertexBindingDesc { binding: 0, stride: vk.GpuBytes.gpu_stride<Vertex>().to_u32() }]
         vertex_attributes: [
             vk.VertexAttributeDesc { location: 0, binding: 0, format: vk.raw.FORMAT_R32G32B32_SFLOAT, offset: 0 },
@@ -194,7 +207,7 @@ priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio }
     let spin: f32 = 0.0
     let rendered: u64 = 0
 
-    while max_frames == 0 || rendered < max_frames {
+    while opts.max_frames == 0 || rendered < opts.max_frames {
         let st = win.WindowHost.poll(window, false)?
         if st.should_close || st.is_pressed(.Escape) {
             break
@@ -261,12 +274,12 @@ priv fn run_cube(max_frames: u64) needs { win.WindowHost, vk.Vk, std.sys.Stdio }
     std.sys.Stdio.write_out("vk-cube: rendered and presented $rendered frame(s)\n")?
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let max_frames = parse_max_frames(std.os.args())
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let opts = parse_cli(std.os.args())
     try {
         provide { win.WinShim, win.WindowHost.Live } {
             provide { std.Unsafe, vk.VkShim, vk.raw.VkIndirect, vk.Vk.Live(vk.default_loader_paths()) } {
-                run_cube(max_frames)?
+                run_cube(opts)?
                 0
             }
         }
@@ -279,8 +292,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.eprintln("vk_cube vulkan error: $kind")
             1
         }
+        shady.Error { diagnostic } => {
+            std.sys.Stdio.eprintln("vk_cube shader error: ${diagnostic.render()}")
+            1
+        }
         std.sys.IoError { kind, path } => {
             std.sys.Stdio.eprintln("vk_cube I/O error: $kind ($path)")
+            1
+        }
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("vk_cube malformed UTF-8 at byte $at")
             1
         }
     }

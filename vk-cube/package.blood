@@ -6,6 +6,14 @@ Package {
         Dep { name: "vk", allow_ffi: true }
         Dep { name: "math", source: .Blood }
         Dep {
+            name: "shady"
+            source: .Git {
+                url: "https://github.com/tonis2/shady.blood.git"
+                branch: "main"
+            }
+            caps: [.Fs]
+        }
+        Dep {
             name: "win"
             source: .Git {
                 url: "https://github.com/tonis2/window.blood.git"

@@ -72,6 +72,16 @@ pub extern service VkShim {
     fn addr_viewport(@ptr xs: [vk.raw.Viewport]) -> u64 = "vk_blood_addr"
     fn addr_rect2d(@ptr xs: [vk.raw.Rect2D]) -> u64 = "vk_blood_addr"
     fn addr_dyn_states(@ptr xs: [vk.raw.DynamicState]) -> u64 = "vk_blood_addr"
+    fn addr_sampler_ci(@ptr xs: [vk.raw.SamplerCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_dsl_binding(@ptr xs: [vk.raw.DescriptorSetLayoutBinding]) -> u64 = "vk_blood_addr"
+    fn addr_dsl_ci(@ptr xs: [vk.raw.DescriptorSetLayoutCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_pool_size(@ptr xs: [vk.raw.DescriptorPoolSize]) -> u64 = "vk_blood_addr"
+    fn addr_dp_ci(@ptr xs: [vk.raw.DescriptorPoolCreateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_ds_ai(@ptr xs: [vk.raw.DescriptorSetAllocateInfo]) -> u64 = "vk_blood_addr"
+    fn addr_desc_img_info(@ptr xs: [vk.raw.DescriptorImageInfo]) -> u64 = "vk_blood_addr"
+    fn addr_write_ds(@ptr xs: [vk.raw.WriteDescriptorSet]) -> u64 = "vk_blood_addr"
+    fn addr_img_barrier(@ptr xs: [vk.raw.ImageMemoryBarrier]) -> u64 = "vk_blood_addr"
+    fn addr_buf_img_copy(@ptr xs: [vk.raw.BufferImageCopy]) -> u64 = "vk_blood_addr"
 }
 
 priv fn pack_u32_le(mut dst: [u8], off: u64, v: u32) {
@@ -1626,6 +1636,10 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     fn create_pipeline_layout(dev: Device, desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
         let dt = get_dev_table(state, dev.raw)?
         let fp = require_fp(dt.create_pipeline_layout, "vkCreatePipelineLayout")?
+        let raw_layouts: Vec<u64> = Vec.with_capacity(desc.set_layouts.len())
+        for sl in desc.set_layouts {
+            raw_layouts.push(sl.raw)
+        }
         let ranges: Vec<vk.raw.PushConstantRange> = Vec.with_capacity(desc.push_constants.len())
         for r in desc.push_constants {
             ranges.push(vk.raw.PushConstantRange {
@@ -1635,12 +1649,15 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
             })
         }
         let ci_buf: Vec<vk.raw.PipelineLayoutCreateInfo> = [vk.raw.PipelineLayoutCreateInfo {
+            set_layout_count: raw_layouts.len().to_u32()
+            p_set_layouts: if raw_layouts.is_empty() { 0u64 } else { VkShim.addr_u64s(raw_layouts) }
             push_constant_range_count: ranges.len().to_u32()
             p_push_constant_ranges: if ranges.is_empty() { 0u64 } else { VkShim.addr_push_range(ranges) }
         }]
         let out_buf: Vec<u64> = [0u64]
         let out_mut = out_buf.view_of_mut()
         let rc = vk.raw.VkIndirect.vk_create_pipeline_layout(fp, dev.raw, VkShim.addr_pl_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(raw_layouts)
         keep(ranges)
         keep(ci_buf)
         check_vk_result(rc)?
@@ -1932,5 +1949,267 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         let dt = get_dev_table(state, dev.raw)?
         let fp = require_fp(dt.cmd_draw_indexed, "vkCmdDrawIndexed")?
         vk.raw.VkIndirect.vk_cmd_draw_indexed(fp, rec.raw, index_count, instance_count, first_index, vertex_offset, first_instance)
+    }
+
+    fn create_sampler(dev: Device, desc: SamplerDesc) -> Sampler fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_sampler, "vkCreateSampler")?
+        let ci_buf: Vec<vk.raw.SamplerCreateInfo> = [vk.raw.SamplerCreateInfo {
+            mag_filter: desc.mag_filter
+            min_filter: desc.min_filter
+            mipmap_mode: desc.mipmap_mode
+            address_mode_u: desc.address_mode_u
+            address_mode_v: desc.address_mode_v
+            address_mode_w: desc.address_mode_w
+            min_lod: desc.min_lod
+            max_lod: desc.max_lod
+            border_color: desc.border_color
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_sampler(fp, dev.raw, VkShim.addr_sampler_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        Sampler { raw }
+    }
+
+    fn destroy_sampler(dev: Device, move sampler: Sampler) {
+        let Sampler { raw } = move sampler
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_sampler
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_sampler(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_descriptor_set_layout(dev: Device, desc: DescriptorSetLayoutDesc) -> DescriptorSetLayout fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_descriptor_set_layout, "vkCreateDescriptorSetLayout")?
+        let bindings: Vec<vk.raw.DescriptorSetLayoutBinding> = Vec.with_capacity(desc.bindings.len())
+        for b in desc.bindings {
+            bindings.push(vk.raw.DescriptorSetLayoutBinding {
+                binding: b.binding
+                descriptor_type: b.descriptor_type
+                descriptor_count: b.descriptor_count
+                stage_flags: b.stage_flags
+            })
+        }
+        let ci_buf: Vec<vk.raw.DescriptorSetLayoutCreateInfo> = [vk.raw.DescriptorSetLayoutCreateInfo {
+            binding_count: bindings.len().to_u32()
+            p_bindings: if bindings.is_empty() { 0u64 } else { VkShim.addr_dsl_binding(bindings) }
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_descriptor_set_layout(fp, dev.raw, VkShim.addr_dsl_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(bindings)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        DescriptorSetLayout { raw }
+    }
+
+    fn destroy_descriptor_set_layout(dev: Device, move layout: DescriptorSetLayout) {
+        let DescriptorSetLayout { raw } = move layout
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_descriptor_set_layout
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_descriptor_set_layout(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn create_descriptor_pool(dev: Device, desc: DescriptorPoolDesc) -> DescriptorPool fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.create_descriptor_pool, "vkCreateDescriptorPool")?
+        let sizes: Vec<vk.raw.DescriptorPoolSize> = Vec.with_capacity(desc.pool_sizes.len())
+        for ps in desc.pool_sizes {
+            sizes.push(vk.raw.DescriptorPoolSize {
+                vk_type: ps.descriptor_type
+                descriptor_count: ps.descriptor_count
+            })
+        }
+        let ci_buf: Vec<vk.raw.DescriptorPoolCreateInfo> = [vk.raw.DescriptorPoolCreateInfo {
+            max_sets: desc.max_sets
+            pool_size_count: sizes.len().to_u32()
+            p_pool_sizes: if sizes.is_empty() { 0u64 } else { VkShim.addr_pool_size(sizes) }
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_create_descriptor_pool(fp, dev.raw, VkShim.addr_dp_ci(ci_buf), 0u64, VkShim.addr_mut_u64s(mut out_mut))
+        keep(sizes)
+        keep(ci_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        DescriptorPool { raw }
+    }
+
+    fn destroy_descriptor_pool(dev: Device, move pool: DescriptorPool) {
+        let DescriptorPool { raw } = move pool
+        let fp_opt = state.with { s =>
+            match s.devices.get_view(dev.raw) {
+                .Some(dt) => dt.destroy_descriptor_pool
+                .None => 0u64
+            }
+        }
+        if fp_opt != 0u64 && raw != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_descriptor_pool(fp_opt, dev.raw, raw, 0u64)
+        }
+    }
+
+    fn allocate_descriptor_set(dev: Device, pool: DescriptorPool, layout: DescriptorSetLayout) -> DescriptorSet fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.allocate_descriptor_sets, "vkAllocateDescriptorSets")?
+        let layout_buf: Vec<u64> = [layout.raw]
+        let ai_buf: Vec<vk.raw.DescriptorSetAllocateInfo> = [vk.raw.DescriptorSetAllocateInfo {
+            descriptor_pool: vk.raw.RawDescriptorPool { raw: pool.raw }
+            descriptor_set_count: 1u32
+            p_set_layouts: VkShim.addr_u64s(layout_buf)
+        }]
+        let out_buf: Vec<u64> = [0u64]
+        let out_mut = out_buf.view_of_mut()
+        let rc = vk.raw.VkIndirect.vk_allocate_descriptor_sets(fp, dev.raw, VkShim.addr_ds_ai(ai_buf), VkShim.addr_mut_u64s(mut out_mut))
+        keep(layout_buf)
+        keep(ai_buf)
+        check_vk_result(rc)?
+        let raw = out_buf[0]
+        keep(out_buf)
+        DescriptorSet { raw }
+    }
+
+    fn update_descriptor_set_image(
+        dev: Device,
+        set: DescriptorSet,
+        binding: u32,
+        descriptor_type: vk.raw.DescriptorType,
+        sampler: Sampler,
+        image_view: ImageView,
+        image_layout: vk.raw.ImageLayout,
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.update_descriptor_sets, "vkUpdateDescriptorSets")?
+        let img_info: Vec<vk.raw.DescriptorImageInfo> = [vk.raw.DescriptorImageInfo {
+            sampler: vk.raw.RawSampler { raw: sampler.raw }
+            image_view: vk.raw.RawImageView { raw: image_view.raw }
+            image_layout
+        }]
+        let writes: Vec<vk.raw.WriteDescriptorSet> = [vk.raw.WriteDescriptorSet {
+            dst_set: vk.raw.RawDescriptorSet { raw: set.raw }
+            dst_binding: binding
+            dst_array_element: 0u32
+            descriptor_count: 1u32
+            descriptor_type
+            p_image_info: VkShim.addr_desc_img_info(img_info)
+        }]
+        vk.raw.VkIndirect.vk_update_descriptor_sets(fp, dev.raw, 1u32, VkShim.addr_write_ds(writes), 0u32, 0u64)
+        keep(img_info)
+        keep(writes)
+    }
+
+    fn cmd_bind_descriptor_sets(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        layout: PipelineLayout,
+        first_set: u32,
+        sets: [DescriptorSet],
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_bind_descriptor_sets, "vkCmdBindDescriptorSets")?
+        if sets.is_empty() { return }
+        let raw_sets: Vec<u64> = Vec.with_capacity(sets.len())
+        for i in 0..sets.len() {
+            raw_sets.push(sets[i].raw)
+        }
+        vk.raw.VkIndirect.vk_cmd_bind_descriptor_sets(
+            fp,
+            rec.raw,
+            vk.raw.PIPELINE_BIND_POINT_GRAPHICS.raw,
+            layout.raw,
+            first_set,
+            raw_sets.len().to_u32(),
+            VkShim.addr_u64s(raw_sets),
+            0u32,
+            0u64,
+        )
+        keep(raw_sets)
+    }
+
+    fn cmd_image_barrier(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        image: Image,
+        src_stage: vk.raw.PipelineStageFlags,
+        dst_stage: vk.raw.PipelineStageFlags,
+        barrier: ImageBarrierDesc,
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?
+        let barriers: Vec<vk.raw.ImageMemoryBarrier> = [vk.raw.ImageMemoryBarrier {
+            src_access_mask: barrier.src_access
+            dst_access_mask: barrier.dst_access
+            old_layout: barrier.old_layout
+            new_layout: barrier.new_layout
+            src_queue_family_index: vk.raw.QUEUE_FAMILY_IGNORED
+            dst_queue_family_index: vk.raw.QUEUE_FAMILY_IGNORED
+            image: vk.raw.RawImage { raw: image.raw }
+            subresource_range: vk.raw.ImageSubresourceRange {
+                aspect_mask: barrier.aspect_mask
+                base_mip_level: barrier.base_mip_level
+                level_count: barrier.level_count
+                base_array_layer: barrier.base_array_layer
+                layer_count: barrier.layer_count
+            }
+        }]
+        vk.raw.VkIndirect.vk_cmd_pipeline_barrier(
+            fp,
+            rec.raw,
+            src_stage.raw,
+            dst_stage.raw,
+            0u32,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            1u32,
+            VkShim.addr_img_barrier(barriers),
+        )
+        keep(barriers)
+    }
+
+    fn cmd_copy_buffer_to_image(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        src: Buffer,
+        dst: Image,
+        dst_layout: vk.raw.ImageLayout,
+        copy: BufferImageCopyDesc,
+    ) fails { Error } {
+        let dt = get_dev_table(state, dev.raw)?
+        let fp = require_fp(dt.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?
+        let regions: Vec<vk.raw.BufferImageCopy> = [vk.raw.BufferImageCopy {
+            buffer_offset: copy.buffer_offset
+            buffer_row_length: copy.buffer_row_length
+            buffer_image_height: copy.buffer_image_height
+            image_subresource: vk.raw.ImageSubresourceLayers {
+                aspect_mask: copy.aspect_mask
+                mip_level: copy.mip_level
+                base_array_layer: copy.base_array_layer
+                layer_count: copy.layer_count
+            }
+            image_offset: vk.raw.Offset3D { x: copy.offset_x, y: copy.offset_y, z: copy.offset_z }
+            image_extent: vk.raw.Extent3D { width: copy.width, height: copy.height, depth: copy.depth }
+        }]
+        vk.raw.VkIndirect.vk_cmd_copy_buffer_to_image(fp, rec.raw, src.raw, dst.raw, dst_layout.raw, 1u32, VkShim.addr_buf_img_copy(regions))
+        keep(regions)
     }
 }

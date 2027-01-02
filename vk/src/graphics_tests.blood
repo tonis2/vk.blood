@@ -19,6 +19,9 @@ priv fn assert_all_sim_gfx_handles_freed() needs { VkSimTape } {
     assert VkSimTape.live_shader_modules() == 0u64
     assert VkSimTape.live_pipeline_layouts() == 0u64
     assert VkSimTape.live_pipelines() == 0u64
+    assert VkSimTape.live_samplers() == 0u64
+    assert VkSimTape.live_descriptor_set_layouts() == 0u64
+    assert VkSimTape.live_descriptor_pools() == 0u64
 }
 
 priv fn minimal_vert_spirv() -> Vec<u32> {
@@ -295,5 +298,200 @@ test "live vulkan driver creates and destroys render pass, shaders, and graphics
 
         let pipe = Vk.create_graphics_pipeline(dev, rp, layout, vert, frag, GraphicsPipelineDesc {})?
         Vk.destroy_pipeline(dev, move pipe)
+    }
+}
+
+test "sim Texture.from_rgba, descriptor sets, bind, and fault injection leak nothing" {
+    provide { Vk.Sim } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let selected = select_physical_device(inst)?
+        let pdev = selected.0
+        let mp = Vk.memory_properties(inst, pdev)?
+        let dev = Vk.create_device(inst, pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: 0u32, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+        let queue = Vk.get_device_queue(dev, 0u32, 0u32)?
+        let alloc = MemoryAllocator.open(dev, MemoryAllocatorConfig {
+            mem_props: mp
+            transfer_queue: queue
+            transfer_queue_family: 0u32
+            default_page_size: 65536u64
+        })?
+        defer MemoryAllocator.destroy(dev, move alloc)
+
+        let pixels: Vec<u8> = [
+            255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8,
+            0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 0u8, 255u8,
+        ]
+        let tex = Texture.from_rgba(mut alloc, dev, TextureDesc { width: 2u32, height: 2u32 }, pixels)?
+        defer Texture.destroy(mut alloc, dev, move tex)
+        assert tex.width == 2u32 && tex.height == 2u32
+        assert VkSimTape.live_images() == 1u64
+        assert VkSimTape.live_image_views() == 1u64
+        assert VkSimTape.live_samplers() == 1u64
+
+        let ops = VkSimTape.ops()
+        let saw_copy = for op in ops {
+            if op is .CmdCopyBufferToImage { width: 2u32, height: 2u32, .. } { break true }
+        } else {
+            false
+        }
+        assert saw_copy
+
+        VkSimTape.inject_fault(.CreateDescriptorSetLayout, .OutOfHostMemory, 0u32, 1u32)
+        let dsl_failed = try {
+            let l = Vk.create_descriptor_set_layout(dev, DescriptorSetLayoutDesc {})?
+            Vk.destroy_descriptor_set_layout(dev, move l)
+            false
+        } catch {
+            Error { kind: .Driver { .. } } => true
+            other => fail other
+        }
+        assert dsl_failed
+        assert VkSimTape.live_descriptor_set_layouts() == 0u64
+
+        let dsl = Vk.create_descriptor_set_layout(dev, DescriptorSetLayoutDesc {
+            bindings: [DescriptorSetLayoutBindingDesc {
+                binding: 0u32
+                descriptor_type: vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                descriptor_count: 1u32
+                stage_flags: vk.raw.SHADER_STAGE_FRAGMENT_BIT
+            }]
+        })?
+        defer Vk.destroy_descriptor_set_layout(dev, move dsl)
+
+        VkSimTape.inject_fault(.CreateDescriptorPool, .OutOfDeviceMemory, 0u32, 1u32)
+        let dp_failed = try {
+            let p = Vk.create_descriptor_pool(dev, DescriptorPoolDesc {})?
+            Vk.destroy_descriptor_pool(dev, move p)
+            false
+        } catch {
+            Error { kind: .Driver { .. } } => true
+            other => fail other
+        }
+        assert dp_failed
+        assert VkSimTape.live_descriptor_pools() == 0u64
+
+        let pool = Vk.create_descriptor_pool(dev, DescriptorPoolDesc {
+            max_sets: 1u32
+            pool_sizes: [DescriptorPoolSizeDesc {
+                descriptor_type: vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                descriptor_count: 1u32
+            }]
+        })?
+        defer Vk.destroy_descriptor_pool(dev, move pool)
+
+        VkSimTape.inject_fault(.AllocateDescriptorSet, .OutOfDeviceMemory, 0u32, 1u32)
+        let ds_failed = try {
+            let _s = Vk.allocate_descriptor_set(dev, pool, dsl)?
+            false
+        } catch {
+            Error { kind: .Driver { .. } } => true
+            other => fail other
+        }
+        assert ds_failed
+
+        let ds = Vk.allocate_descriptor_set(dev, pool, dsl)?
+        Vk.update_descriptor_set_image(
+            dev, ds, 0u32, vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            tex.sampler(), tex.image_view(), vk.raw.IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        )?
+
+        let layout = Vk.create_pipeline_layout(dev, PipelineLayoutDesc {
+            set_layouts: [dsl.as_ref()]
+            push_constants: [PushConstantRangeDesc { size: 64u32 }]
+        })?
+        defer Vk.destroy_pipeline_layout(dev, move layout)
+
+        let cmds = CommandRing.create(dev, 0u32, 1u32)?
+        defer CommandRing.destroy(dev, move cmds)
+        let _exec = cmds.record(dev, 0u32, true) { rec =>
+            Vk.cmd_bind_descriptor_sets(dev, mut rec, layout, 0u32, [ds])?
+        }?
+
+        let ops2 = VkSimTape.ops()
+        let saw_bind = for op in ops2 {
+            if op is .CmdBindDescriptorSets { first_set: 0u32, count: 1u32, .. } { break true }
+        } else {
+            false
+        }
+        assert saw_bind
+
+        VkSimTape.inject_fault(.CreateSampler, .OutOfDeviceMemory, 0u32, 1u32)
+        let samp_failed = try {
+            let s = Vk.create_sampler(dev, SamplerDesc {})?
+            Vk.destroy_sampler(dev, move s)
+            false
+        } catch {
+            Error { kind: .Driver { .. } } => true
+            other => fail other
+        }
+        assert samp_failed
+        assert VkSimTape.live_samplers() == 1u64
+    }
+    provide { Vk.Sim } {
+        assert_all_sim_gfx_handles_freed()
+    }
+}
+
+test "live vulkan driver uploads texture, creates descriptors, and pipeline layout" {
+    provide { std.Unsafe, VkShim, vk.raw.VkIndirect, Vk.Live(default_loader_paths()) } {
+        let inst = Vk.create_instance(InstanceDesc {})?
+        defer Vk.destroy_instance(move inst)
+        let selected = select_physical_device(inst)?
+        let pdev = selected.0
+        let qfs = Vk.queue_family_properties(inst, pdev)?
+        let qf = find_queue_family(qfs, vk.raw.QUEUE_GRAPHICS_BIT)?
+        let mp = Vk.memory_properties(inst, pdev)?
+        let dev = Vk.create_device(inst, pdev, DeviceDesc {
+            queues: [QueueRequest { family_index: qf, priorities: [1.0] }]
+        })?
+        defer Vk.destroy_device(move dev)
+        let queue = Vk.get_device_queue(dev, qf, 0u32)?
+        let alloc = MemoryAllocator.open(dev, MemoryAllocatorConfig {
+            mem_props: mp
+            transfer_queue: queue
+            transfer_queue_family: qf
+            default_page_size: 1_048_576u64
+        })?
+        defer MemoryAllocator.destroy(dev, move alloc)
+
+        let rgba: Vec<u8> = Vec.filled(4u64 * 4u64 * 4u64, 200u8)
+        let tex = Texture.from_rgba(mut alloc, dev, TextureDesc { width: 4u32, height: 4u32 }, rgba)?
+        defer Texture.destroy(mut alloc, dev, move tex)
+
+        let dsl = Vk.create_descriptor_set_layout(dev, DescriptorSetLayoutDesc {
+            bindings: [DescriptorSetLayoutBindingDesc {
+                binding: 0u32
+                descriptor_type: vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                descriptor_count: 1u32
+                stage_flags: vk.raw.SHADER_STAGE_FRAGMENT_BIT
+            }]
+        })?
+        defer Vk.destroy_descriptor_set_layout(dev, move dsl)
+
+        let pool = Vk.create_descriptor_pool(dev, DescriptorPoolDesc {
+            max_sets: 1u32
+            pool_sizes: [DescriptorPoolSizeDesc {
+                descriptor_type: vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                descriptor_count: 1u32
+            }]
+        })?
+        defer Vk.destroy_descriptor_pool(dev, move pool)
+
+        let ds = Vk.allocate_descriptor_set(dev, pool, dsl)?
+        Vk.update_descriptor_set_image(
+            dev, ds, 0u32, vk.raw.DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            tex.sampler(), tex.image_view(), vk.raw.IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        )?
+
+        let layout = Vk.create_pipeline_layout(dev, PipelineLayoutDesc {
+            set_layouts: [dsl.as_ref()]
+            push_constants: [PushConstantRangeDesc { size: 128u32 }]
+        })?
+        Vk.destroy_pipeline_layout(dev, move layout)
+        wait_idle_quiet(dev)
     }
 }

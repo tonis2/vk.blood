@@ -77,6 +77,17 @@ pub enum SimOp {
     CmdPushConstants { cmd: u64, layout: u64, offset: u32, size: u32 }
     CmdDraw { cmd: u64, vertex_count: u32, instance_count: u32 }
     CmdDrawIndexed { cmd: u64, index_count: u32, instance_count: u32 }
+    CreateSampler { device: u64, handle: u64 }
+    DestroySampler { handle: u64 }
+    CreateDescriptorSetLayout { device: u64, handle: u64 }
+    DestroyDescriptorSetLayout { handle: u64 }
+    CreateDescriptorPool { device: u64, handle: u64 }
+    DestroyDescriptorPool { handle: u64 }
+    AllocateDescriptorSet { pool: u64, layout: u64, handle: u64 }
+    UpdateDescriptorSetImage { set: u64, binding: u32, sampler: u64, image_view: u64 }
+    CmdBindDescriptorSets { cmd: u64, layout: u64, first_set: u32, count: u32 }
+    CmdImageBarrier { cmd: u64, image: u64, old_layout: i32, new_layout: i32 }
+    CmdCopyBufferToImage { cmd: u64, src: u64, dst: u64, width: u32, height: u32 }
 }
 
 /// Operations that can be fault-injected in `Vk.Sim`.
@@ -104,6 +115,10 @@ pub enum SimFaultOp {
     QueuePresent
     CreateRenderPass
     CreateGraphicsPipeline
+    CreateSampler
+    CreateDescriptorSetLayout
+    CreateDescriptorPool
+    AllocateDescriptorSet
 }
 
 /// High-level, testable Vulkan service.
@@ -276,6 +291,46 @@ pub service Vk {
         vertex_offset: i32,
         first_instance: u32,
     ) fails { Error }
+
+    fn create_sampler(dev: Device, desc: SamplerDesc) -> Sampler fails { Error }
+    fn destroy_sampler(dev: Device, move sampler: Sampler)
+    fn create_descriptor_set_layout(dev: Device, desc: DescriptorSetLayoutDesc) -> DescriptorSetLayout fails { Error }
+    fn destroy_descriptor_set_layout(dev: Device, move layout: DescriptorSetLayout)
+    fn create_descriptor_pool(dev: Device, desc: DescriptorPoolDesc) -> DescriptorPool fails { Error }
+    fn destroy_descriptor_pool(dev: Device, move pool: DescriptorPool)
+    fn allocate_descriptor_set(dev: Device, pool: DescriptorPool, layout: DescriptorSetLayout) -> DescriptorSet fails { Error }
+    fn update_descriptor_set_image(
+        dev: Device,
+        set: DescriptorSet,
+        binding: u32,
+        descriptor_type: vk.raw.DescriptorType,
+        sampler: Sampler,
+        image_view: ImageView,
+        image_layout: vk.raw.ImageLayout,
+    ) fails { Error }
+    fn cmd_bind_descriptor_sets(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        layout: PipelineLayout,
+        first_set: u32,
+        sets: [DescriptorSet],
+    ) fails { Error }
+    fn cmd_image_barrier(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        image: Image,
+        src_stage: vk.raw.PipelineStageFlags,
+        dst_stage: vk.raw.PipelineStageFlags,
+        barrier: ImageBarrierDesc,
+    ) fails { Error }
+    fn cmd_copy_buffer_to_image(
+        dev: Device,
+        mut rec: RecordingCommandBuffer,
+        src: Buffer,
+        dst: Image,
+        dst_layout: vk.raw.ImageLayout,
+        copy: BufferImageCopyDesc,
+    ) fails { Error }
 }
 
 /// Inspection and fault-injection service exposed by `Vk.Sim`.
@@ -301,6 +356,9 @@ pub service VkSimTape {
     fn live_shader_modules() -> u64
     fn live_pipeline_layouts() -> u64
     fn live_pipelines() -> u64
+    fn live_samplers() -> u64
+    fn live_descriptor_set_layouts() -> u64
+    fn live_descriptor_pools() -> u64
     fn inject_fault(op: SimFaultOp, err: vk.raw.VkError, skip: u32, count: u32)
     fn add_mock_device(info: PhysicalDeviceInfo, queues: Vec<QueueFamilyInfo>, mem: MemoryProperties)
     fn reset_mock_devices()

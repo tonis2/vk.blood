@@ -589,3 +589,77 @@ pub fn CommandRing.destroy(dev: Device, move ring: CommandRing) needs { Vk } {
     destroy_exec_vec(dev, pool, move execs)
     Vk.destroy_command_pool(dev, move pool)
 }
+
+/// Owning sampled 2D texture holding a device-local `ImageAlloc`, `ImageView`, and `Sampler`.
+pub linear struct Texture {
+    priv image: ImageAlloc
+    priv view: ImageView
+    priv sampler: Sampler
+    pub format: vk.raw.Format
+    pub width: u32
+    pub height: u32
+}
+
+pub fn Texture.from_rgba(
+    mut alloc: MemoryAllocator,
+    dev: Device,
+    desc: TextureDesc,
+    rgba: [u8],
+) -> Texture needs { Vk } fails { Error } {
+    if desc.width == 0u32 || desc.height == 0u32 {
+        fail Error { kind: .Validation { message: "Texture.from_rgba requires non-zero dimensions" } }
+    }
+    let expected = desc.width.to_u64() * desc.height.to_u64() * 4u64
+    if rgba.len() != expected {
+        fail Error { kind: .Validation { message: "Texture.from_rgba RGBA byte length does not match width*height*4" } }
+    }
+    let usage = vk.raw.IMAGE_USAGE_TRANSFER_DST_BIT.with(vk.raw.IMAGE_USAGE_SAMPLED_BIT)
+    let img = alloc.new_image(
+        dev,
+        ImageDesc {
+            width: desc.width
+            height: desc.height
+            depth: 1u32
+            format: desc.format
+            usage
+        },
+        vk.raw.MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    )?
+    errdefer alloc.free_image(dev, move img)
+
+    alloc.stage_upload_image(dev, img.image, desc.width, desc.height, rgba)?
+
+    let view = Vk.create_image_view(dev, img.image, ImageViewDesc {
+        format: desc.format
+        aspect_mask: vk.raw.IMAGE_ASPECT_COLOR_BIT
+    })?
+    errdefer Vk.destroy_image_view(dev, move view)
+
+    let sampler = Vk.create_sampler(dev, SamplerDesc {
+        mag_filter: desc.mag_filter
+        min_filter: desc.min_filter
+        address_mode_u: desc.address_mode
+        address_mode_v: desc.address_mode
+        address_mode_w: desc.address_mode
+    })?
+
+    Texture {
+        image: move img
+        view
+        sampler
+        format: desc.format
+        width: desc.width
+        height: desc.height
+    }
+}
+
+pub fn Texture.image(t: Texture) -> view Image from { t } { t.image.image }
+pub fn Texture.image_view(t: Texture) -> view ImageView from { t } { t.view }
+pub fn Texture.sampler(t: Texture) -> view Sampler from { t } { t.sampler }
+
+pub fn Texture.destroy(mut alloc: MemoryAllocator, dev: Device, move t: Texture) needs { Vk } {
+    let Texture { image, view, sampler, format: _, width: _, height: _ } = move t
+    Vk.destroy_sampler(dev, move sampler)
+    Vk.destroy_image_view(dev, move view)
+    alloc.free_image(dev, move image)
+}

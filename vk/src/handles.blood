@@ -178,3 +178,45 @@ pub linear struct Pipeline {
 }
 
 pub fn Pipeline.raw_handle(h: Pipeline) -> u64 { h.raw }
+
+/// Owning linear Vulkan sampler handle. Must be destroyed with `Vk.destroy_sampler`.
+pub linear struct Sampler {
+    priv raw: u64
+}
+
+pub fn Sampler.raw_handle(h: Sampler) -> u64 { h.raw }
+
+/// Non-owning reference to a `DescriptorSetLayout` for `PipelineLayoutDesc`.
+@derive(Copy, Eq, Hash, Show)
+pub struct DescriptorSetLayoutRef {
+    priv raw: u64
+}
+
+pub fn DescriptorSetLayoutRef.raw_handle(h: DescriptorSetLayoutRef) -> u64 { h.raw }
+
+/// Owning linear Vulkan descriptor set layout handle. Must be destroyed with
+/// `Vk.destroy_descriptor_set_layout`.
+pub linear struct DescriptorSetLayout {
+    priv raw: u64
+}
+
+pub fn DescriptorSetLayout.raw_handle(h: DescriptorSetLayout) -> u64 { h.raw }
+pub fn DescriptorSetLayout.as_ref(h: DescriptorSetLayout) -> DescriptorSetLayoutRef {
+    DescriptorSetLayoutRef { raw: h.raw }
+}
+
+/// Owning linear Vulkan descriptor pool handle. Must be destroyed with
+/// `Vk.destroy_descriptor_pool`, which also frees all sets allocated from it.
+pub linear struct DescriptorPool {
+    priv raw: u64
+}
+
+pub fn DescriptorPool.raw_handle(h: DescriptorPool) -> u64 { h.raw }
+
+/// Non-owning descriptor set handle owned by its `DescriptorPool`.
+@derive(Copy, Eq, Hash, Show)
+pub struct DescriptorSet {
+    priv raw: u64
+}
+
+pub fn DescriptorSet.raw_handle(h: DescriptorSet) -> u64 { h.raw }

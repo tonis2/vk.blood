@@ -1,0 +1,23 @@
+namespace vk_cube
+
+test "cube.shady compiles cleanly with vert and frag entry points" {
+    provide { std.sys.Host } {
+        let compiled = compile_cube_shader(.None)?
+        assert compiled.warnings.is_empty()
+        assert !compiled.words.is_empty()
+        assert compiled.words[0] == 0x07230203u32
+
+        let has_vert = for ep in compiled.entry_points {
+            if ep.name == "vert" && ep.stage == .Vertex { break true }
+        } else {
+            false
+        }
+        let has_frag = for ep in compiled.entry_points {
+            if ep.name == "frag" && ep.stage == .Fragment { break true }
+        } else {
+            false
+        }
+        assert has_vert
+        assert has_frag
+    }
+}
