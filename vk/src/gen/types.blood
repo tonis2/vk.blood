@@ -375,7 +375,7 @@ pub struct ComponentMapping {
     pub a: ComponentSwizzle = ComponentSwizzle { raw: 0i32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceProperties {
     pub api_version: u32 = 0u32
     pub driver_version: u32 = 0u32
@@ -388,13 +388,13 @@ pub struct PhysicalDeviceProperties {
     pub sparse_properties: PhysicalDeviceSparseProperties = PhysicalDeviceSparseProperties {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ExtensionProperties {
     pub extension_name: [u8; 256] = [0u8; 256]
     pub spec_version: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct LayerProperties {
     pub layer_name: [u8; 256] = [0u8; 256]
     pub spec_version: u32 = 0u32
@@ -433,7 +433,7 @@ pub struct DeviceQueueCreateInfo {
     pub p_queue_priorities: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct DeviceCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_DEVICE_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -467,7 +467,7 @@ pub struct QueueFamilyProperties {
     pub min_image_transfer_granularity: Extent3D = Extent3D {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceMemoryProperties {
     pub memory_type_count: u32 = 0u32
     pub memory_types: [MemoryType; 32] = [MemoryType {}; 32]
@@ -659,7 +659,7 @@ pub struct BufferMemoryBarrier {
     pub size: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageMemoryBarrier {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
     pub p_next: u64 = 0u64
@@ -673,7 +673,7 @@ pub struct ImageMemoryBarrier {
     pub subresource_range: ImageSubresourceRange = ImageSubresourceRange {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -701,7 +701,7 @@ pub struct SubresourceLayout {
     pub depth_pitch: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageViewCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -760,7 +760,7 @@ pub struct SparseImageMemoryBindInfo {
     pub p_binds: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct BindSparseInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_BIND_SPARSE_INFO
     pub p_next: u64 = 0u64
@@ -776,7 +776,7 @@ pub struct BindSparseInfo {
     pub p_signal_semaphores: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageCopy {
     pub src_subresource: ImageSubresourceLayers = ImageSubresourceLayers {}
     pub src_offset: Offset3D = Offset3D {}
@@ -785,7 +785,7 @@ pub struct ImageCopy {
     pub extent: Extent3D = Extent3D {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageBlit {
     pub src_subresource: ImageSubresourceLayers = ImageSubresourceLayers {}
     pub src_offsets: [Offset3D; 2] = [Offset3D {}; 2]
@@ -803,7 +803,7 @@ pub struct BufferImageCopy {
     pub image_extent: Extent3D = Extent3D {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageResolve {
     pub src_subresource: ImageSubresourceLayers = ImageSubresourceLayers {}
     pub src_offset: Offset3D = Offset3D {}
@@ -890,7 +890,7 @@ pub struct PipelineShaderStageCreateInfo {
     pub p_specialization_info: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ComputePipelineCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -1036,7 +1036,7 @@ pub struct StencilOpState {
     pub reference: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PipelineDepthStencilStateCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -1052,7 +1052,7 @@ pub struct PipelineDepthStencilStateCreateInfo {
     pub max_depth_bounds: f32 = 0.0
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct GraphicsPipelineCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -1111,7 +1111,7 @@ pub struct PipelineLayoutCreateInfo {
     pub p_push_constant_ranges: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct SamplerCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_SAMPLER_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -1223,7 +1223,7 @@ pub struct AttachmentReference {
     pub layout: ImageLayout = ImageLayout { raw: 0i32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct SubpassDescription {
     pub flags: SubpassDescriptionFlags = SubpassDescriptionFlags { raw: 0u32 }
     pub pipeline_bind_point: PipelineBindPoint = PipelineBindPoint { raw: 0i32 }
@@ -1275,7 +1275,7 @@ pub struct FenceCreateInfo {
     pub flags: FenceCreateFlags = FenceCreateFlags { raw: 0u32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceFeatures {
     pub robust_buffer_access: u32 = 0u32
     pub full_draw_index_uint32: u32 = 0u32
@@ -1343,7 +1343,7 @@ pub struct PhysicalDeviceSparseProperties {
     pub residency_non_resident_strict: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceLimits {
     pub max_image_dimension1_d: u32 = 0u32
     pub max_image_dimension2_d: u32 = 0u32
@@ -1507,7 +1507,7 @@ pub struct DispatchIndirectCommand {
     pub z: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct SubmitInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_SUBMIT_INFO
     pub p_next: u64 = 0u64
@@ -1540,7 +1540,7 @@ pub struct SurfaceFormatKHR {
     pub color_space: ColorSpaceKHR = ColorSpaceKHR { raw: 0i32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct SwapchainCreateInfoKHR {
     pub s_type: StructureType = STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
     pub p_next: u64 = 0u64
@@ -1595,28 +1595,28 @@ pub struct PhysicalDevicePrivateDataFeatures {
     pub private_data: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceFeatures2 {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
     pub p_next: u64 = 0u64
     pub features: PhysicalDeviceFeatures = PhysicalDeviceFeatures {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceFeatures2KHR {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
     pub p_next: u64 = 0u64
     pub features: PhysicalDeviceFeatures = PhysicalDeviceFeatures {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceProperties2 {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2
     pub p_next: u64 = 0u64
     pub properties: PhysicalDeviceProperties = PhysicalDeviceProperties {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceProperties2KHR {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2
     pub p_next: u64 = 0u64
@@ -1687,14 +1687,14 @@ pub struct QueueFamilyProperties2KHR {
     pub queue_family_properties: QueueFamilyProperties = QueueFamilyProperties {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceMemoryProperties2 {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2
     pub p_next: u64 = 0u64
     pub memory_properties: PhysicalDeviceMemoryProperties = PhysicalDeviceMemoryProperties {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceMemoryProperties2KHR {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2
     pub p_next: u64 = 0u64
@@ -1752,7 +1752,7 @@ pub struct ConformanceVersion {
     pub patch: u8 = 0u8
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceDriverProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES
     pub p_next: u64 = 0u64
@@ -1922,7 +1922,7 @@ pub struct RenderPassMultiviewCreateInfo {
     pub p_correlation_masks: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceGroupProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES
     pub p_next: u64 = 0u64
@@ -2011,7 +2011,7 @@ pub struct DeviceGroupBindSparseInfo {
     pub memory_device_index: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct DeviceGroupPresentCapabilitiesKHR {
     pub s_type: StructureType = STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_CAPABILITIES_KHR
     pub p_next: u64 = 0u64
@@ -2079,7 +2079,7 @@ pub struct DescriptorUpdateTemplateEntry {
     pub stride: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct DescriptorUpdateTemplateCreateInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO
     pub p_next: u64 = 0u64
@@ -2455,7 +2455,7 @@ pub struct PhysicalDeviceShaderFloat16Int8Features {
     pub shader_int8: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceFloatControlsProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES
     pub p_next: u64 = 0u64
@@ -2499,7 +2499,7 @@ pub struct PhysicalDeviceGlobalPriorityQueryFeatures {
     pub global_priority_query: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct QueueFamilyGlobalPriorityProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES
     pub p_next: u64 = 0u64
@@ -2546,7 +2546,7 @@ pub struct DebugUtilsMessengerCreateInfoEXT {
     pub p_user_data: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct DebugUtilsMessengerCallbackDataEXT {
     pub s_type: StructureType = STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT
     pub p_next: u64 = 0u64
@@ -2562,7 +2562,7 @@ pub struct DebugUtilsMessengerCallbackDataEXT {
     pub p_objects: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceDescriptorIndexingFeatures {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES
     pub p_next: u64 = 0u64
@@ -2588,7 +2588,7 @@ pub struct PhysicalDeviceDescriptorIndexingFeatures {
     pub runtime_descriptor_array: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceDescriptorIndexingProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES
     pub p_next: u64 = 0u64
@@ -2664,7 +2664,7 @@ pub struct AttachmentReference2 {
     pub aspect_mask: ImageAspectFlags = ImageAspectFlags { raw: 0u32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct SubpassDescription2 {
     pub s_type: StructureType = STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2
     pub p_next: u64 = 0u64
@@ -2695,7 +2695,7 @@ pub struct SubpassDependency2 {
     pub view_offset: i32 = 0i32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RenderPassCreateInfo2 {
     pub s_type: StructureType = STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2
     pub p_next: u64 = 0u64
@@ -3096,7 +3096,7 @@ pub struct PhysicalDeviceVulkan11Features {
     pub shader_draw_parameters: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan11Properties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3117,7 +3117,7 @@ pub struct PhysicalDeviceVulkan11Properties {
     pub max_memory_allocation_size: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan12Features {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
     pub p_next: u64 = 0u64
@@ -3170,7 +3170,7 @@ pub struct PhysicalDeviceVulkan12Features {
     pub subgroup_broadcast_dynamic_id: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan12Properties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3228,7 +3228,7 @@ pub struct PhysicalDeviceVulkan12Properties {
     pub framebuffer_integer_color_sample_counts: SampleCountFlags = SampleCountFlags { raw: 0u32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan13Features {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES
     pub p_next: u64 = 0u64
@@ -3249,7 +3249,7 @@ pub struct PhysicalDeviceVulkan13Features {
     pub maintenance4: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan13Properties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3300,7 +3300,7 @@ pub struct PhysicalDeviceVulkan13Properties {
     pub max_buffer_size: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan14Features {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES
     pub p_next: u64 = 0u64
@@ -3327,7 +3327,7 @@ pub struct PhysicalDeviceVulkan14Features {
     pub push_descriptor: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceVulkan14Properties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3358,7 +3358,7 @@ pub struct PhysicalDeviceVulkan14Properties {
     pub identical_memory_type_requirements: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceToolProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3392,7 +3392,7 @@ pub struct BufferCopy2 {
     pub size: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageCopy2 {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_COPY_2
     pub p_next: u64 = 0u64
@@ -3403,7 +3403,7 @@ pub struct ImageCopy2 {
     pub extent: Extent3D = Extent3D {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageBlit2 {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_BLIT_2
     pub p_next: u64 = 0u64
@@ -3413,7 +3413,7 @@ pub struct ImageBlit2 {
     pub dst_offsets: [Offset3D; 2] = [Offset3D {}; 2]
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct BufferImageCopy2 {
     pub s_type: StructureType = STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2
     pub p_next: u64 = 0u64
@@ -3425,7 +3425,7 @@ pub struct BufferImageCopy2 {
     pub image_extent: Extent3D = Extent3D {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageResolve2 {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_RESOLVE_2
     pub p_next: u64 = 0u64
@@ -3532,7 +3532,7 @@ pub struct MemoryBarrier2KHR {
     pub dst_access_mask: AccessFlags2 = AccessFlags2 { raw: 0u64 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageMemoryBarrier2 {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
     pub p_next: u64 = 0u64
@@ -3548,7 +3548,7 @@ pub struct ImageMemoryBarrier2 {
     pub subresource_range: ImageSubresourceRange = ImageSubresourceRange {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageMemoryBarrier2KHR {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
     pub p_next: u64 = 0u64
@@ -3564,7 +3564,7 @@ pub struct ImageMemoryBarrier2KHR {
     pub subresource_range: ImageSubresourceRange = ImageSubresourceRange {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct BufferMemoryBarrier2 {
     pub s_type: StructureType = STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2
     pub p_next: u64 = 0u64
@@ -3579,7 +3579,7 @@ pub struct BufferMemoryBarrier2 {
     pub size: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct BufferMemoryBarrier2KHR {
     pub s_type: StructureType = STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2
     pub p_next: u64 = 0u64
@@ -3703,7 +3703,7 @@ pub struct PhysicalDeviceHostImageCopyFeatures {
     pub host_image_copy: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceHostImageCopyProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3715,7 +3715,7 @@ pub struct PhysicalDeviceHostImageCopyProperties {
     pub identical_memory_type_requirements: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct MemoryToImageCopy {
     pub s_type: StructureType = STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY
     pub p_next: u64 = 0u64
@@ -3727,7 +3727,7 @@ pub struct MemoryToImageCopy {
     pub image_extent: Extent3D = Extent3D {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ImageToMemoryCopy {
     pub s_type: StructureType = STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY
     pub p_next: u64 = 0u64
@@ -3813,7 +3813,7 @@ pub struct PhysicalDeviceShaderIntegerDotProductFeatures {
     pub shader_integer_dot_product: u32 = 0u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct PhysicalDeviceShaderIntegerDotProductProperties {
     pub s_type: StructureType = STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES
     pub p_next: u64 = 0u64
@@ -3880,7 +3880,7 @@ pub struct PipelineRenderingCreateInfoKHR {
     pub stencil_attachment_format: Format = Format { raw: 0i32 }
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RenderingInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_RENDERING_INFO
     pub p_next: u64 = 0u64
@@ -3894,7 +3894,7 @@ pub struct RenderingInfo {
     pub p_stencil_attachment: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RenderingInfoKHR {
     pub s_type: StructureType = STRUCTURE_TYPE_RENDERING_INFO
     pub p_next: u64 = 0u64
@@ -3908,7 +3908,7 @@ pub struct RenderingInfoKHR {
     pub p_stencil_attachment: u64 = 0u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RenderingAttachmentInfo {
     pub s_type: StructureType = STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
     pub p_next: u64 = 0u64
@@ -3922,7 +3922,7 @@ pub struct RenderingAttachmentInfo {
     pub clear_value: ClearValue = ClearValue {}
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RenderingAttachmentInfoKHR {
     pub s_type: StructureType = STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
     pub p_next: u64 = 0u64

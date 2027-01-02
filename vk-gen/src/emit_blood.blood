@@ -497,6 +497,8 @@ priv fn parse_dim_list_raw(array_len: str) -> Vec<str> {
     dims
 }
 
+priv const MAX_COPY_STRUCT_BYTES: u64 = 64
+
 /// Emits deterministic `enums.blood`, `types.blood`, and `commands.blood` under `namespace vk.raw`.
 pub fn emit_blood(reg: Registry, opts: GenOptions, move stats: GenStats) -> (GeneratedFiles, GenStats) {
     let const_map: Map<str, str> = Map.new()
@@ -753,18 +755,19 @@ pub fn emit_blood(reg: Registry, opts: GenOptions, move stats: GenStats) -> (Gen
         let sname = strip_vk_type_prefix(s.name)
         if seen_structs.contains(sname) { continue }
         seen_structs.insert(sname.clone(), true)
+        let sa = layouts.get_cloned(s.name) ?? (8, 8)
+        let copy_attr = if sa.0 <= MAX_COPY_STRUCT_BYTES { " @derive(Copy)" } else { "" }
         if s.is_union {
-            let sa = layouts.get_cloned(s.name) ?? (8, 8)
             if sa.1 > 1 {
                 tb.push_str("@align(${sa.1}) ")
             }
-            tb.push_str("@repr(C) @derive(Copy)\n")
+            tb.push_str("@repr(C)$copy_attr\n")
             tb.push_str("pub struct $sname {\n")
             tb.push_str("    pub raw: [u8; ${sa.0}] = [0u8; ${sa.0}]\n")
             tb.push_str("}\n\n")
             stats.unions += 1
         } else {
-            tb.push_str("@repr(C) @derive(Copy)\n")
+            tb.push_str("@repr(C)$copy_attr\n")
             tb.push_str("pub struct $sname {\n")
             for m in s.members {
                 let fname = to_snake_case(m.name)
@@ -878,7 +881,9 @@ pub fn emit_blood(reg: Registry, opts: GenOptions, move stats: GenStats) -> (Gen
     cb.push_str("}\n\n")
 
     // GlobalTable
-    cb.push_str("@derive(Copy)\n")
+    if (1 + global_cmds.len()) * 8 <= MAX_COPY_STRUCT_BYTES {
+        cb.push_str("@derive(Copy)\n")
+    }
     cb.push_str("pub struct GlobalTable {\n")
     cb.push_str("    pub get_instance_proc_addr: u64 = 0u64\n")
     for gc in global_cmds {
@@ -895,7 +900,9 @@ pub fn emit_blood(reg: Registry, opts: GenOptions, move stats: GenStats) -> (Gen
     cb.push_str("}\n\n")
 
     // InstanceTable
-    cb.push_str("@derive(Copy)\n")
+    if (instance_cmds.len() + device_cmds.len()) * 8 <= MAX_COPY_STRUCT_BYTES {
+        cb.push_str("@derive(Copy)\n")
+    }
     cb.push_str("pub struct InstanceTable {\n")
     for ic in instance_cmds {
         cb.push_str("    pub ${ic.0}: u64 = 0u64\n")
@@ -916,7 +923,9 @@ pub fn emit_blood(reg: Registry, opts: GenOptions, move stats: GenStats) -> (Gen
     cb.push_str("}\n\n")
 
     // DeviceTable
-    cb.push_str("@derive(Copy)\n")
+    if device_cmds.len() * 8 <= MAX_COPY_STRUCT_BYTES {
+        cb.push_str("@derive(Copy)\n")
+    }
     cb.push_str("pub struct DeviceTable {\n")
     for dc in device_cmds {
         cb.push_str("    pub ${dc.0}: u64 = 0u64\n")

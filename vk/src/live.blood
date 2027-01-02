@@ -178,20 +178,62 @@ priv fn require_fp(fp: u64, name: str) -> u64 fails { Error } {
     fp
 }
 
-priv fn get_inst_table(state: std.sync.Mutex<LiveState>, inst_raw: u64) -> vk.raw.InstanceTable fails { Error } {
+@inline
+priv fn with_inst_fp(
+    state: std.sync.Mutex<LiveState>,
+    inst_raw: u64,
+    pick: (vk.raw.InstanceTable) -> u64,
+    name: str,
+) -> u64 fails { Error } {
     state.with { s =>
-        match s.instances.get_cloned(inst_raw) {
-            .Some(t) => t
+        match s.instances.get_view(inst_raw) {
+            .Some(t) => require_fp(pick(t), name)?
             .None => fail Error { kind: .InvalidHandle { kind: "Instance", id: inst_raw } }
         }
     }
 }
 
-priv fn get_dev_table(state: std.sync.Mutex<LiveState>, dev_raw: u64) -> vk.raw.DeviceTable fails { Error } {
+@inline
+priv fn with_dev_fp(
+    state: std.sync.Mutex<LiveState>,
+    dev_raw: u64,
+    pick: (vk.raw.DeviceTable) -> u64,
+    name: str,
+) -> u64 fails { Error } {
     state.with { s =>
-        match s.devices.get_cloned(dev_raw) {
-            .Some(t) => t
+        match s.devices.get_view(dev_raw) {
+            .Some(t) => require_fp(pick(t), name)?
             .None => fail Error { kind: .InvalidHandle { kind: "Device", id: dev_raw } }
+        }
+    }
+}
+
+@inline
+priv fn with_dev_fp_opt(
+    state: std.sync.Mutex<LiveState>,
+    dev_raw: u64,
+    pick: (vk.raw.DeviceTable) -> u64,
+) -> u64 {
+    state.with { s =>
+        match s.devices.get_view(dev_raw) {
+            .Some(t) => pick(t)
+            .None => 0u64
+        }
+    }
+}
+
+priv fn check_inst_live(state: std.sync.Mutex<LiveState>, inst_raw: u64) fails { Error } {
+    state.with { s =>
+        if !s.instances.contains(inst_raw) {
+            fail Error { kind: .InvalidHandle { kind: "Instance", id: inst_raw } }
+        }
+    }
+}
+
+priv fn check_dev_live(state: std.sync.Mutex<LiveState>, dev_raw: u64) fails { Error } {
+    state.with { s =>
+        if !s.devices.contains(dev_raw) {
+            fail Error { kind: .InvalidHandle { kind: "Device", id: dev_raw } }
         }
     }
 }
@@ -209,14 +251,12 @@ priv fn pack_c_strings(names: Vec<str>) -> (Vec<Vec<u8>>, Vec<u64>) needs { VkSh
 }
 
 priv fn live_free_cb(state: std.sync.Mutex<LiveState>, dev_raw: u64, pool_raw: u64, cb_raw: u64) needs { std.Unsafe, VkShim, vk.raw.VkIndirect } {
-    let dt_opt = state.with { s => s.devices.get_cloned(dev_raw) }
-    if dt_opt is .Some(dt) {
-        if dt.free_command_buffers != 0u64 {
-            let cb_buf: Vec<u64> = [cb_raw]
-            let cb_ptr = VkShim.addr_u64s(cb_buf)
-            vk.raw.VkIndirect.vk_free_command_buffers(dt.free_command_buffers, dev_raw, pool_raw, 1u32, cb_ptr)
-            keep(cb_buf)
-        }
+    let fp = with_dev_fp_opt(state, dev_raw, { t => t.free_command_buffers })
+    if fp != 0u64 {
+        let cb_buf: Vec<u64> = [cb_raw]
+        let cb_ptr = VkShim.addr_u64s(cb_buf)
+        vk.raw.VkIndirect.vk_free_command_buffers(fp, dev_raw, pool_raw, 1u32, cb_ptr)
+        keep(cb_buf)
     }
 }
 
@@ -248,7 +288,10 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         check_vk_result(rc1)?
         let count = count_buf[0]
         if count == 0u32 { return [] }
-        let props_buf: Vec<vk.raw.ExtensionProperties> = Vec.filled(count.to_u64(), vk.raw.ExtensionProperties {})
+        let props_buf: Vec<vk.raw.ExtensionProperties> = Vec.with_capacity(count.to_u64())
+        for _i in 0..count.to_u64() {
+            props_buf.push(vk.raw.ExtensionProperties {})
+        }
         let props_mut = props_buf.view_of_mut()
         let count_mut2 = count_buf.view_of_mut()
         let rc2 = vk.raw.VkIndirect.vk_enumerate_instance_extension_properties(fp, 0u64, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_ext_props(mut props_mut))
@@ -276,7 +319,10 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         check_vk_result(rc1)?
         let count = count_buf[0]
         if count == 0u32 { return [] }
-        let props_buf: Vec<vk.raw.LayerProperties> = Vec.filled(count.to_u64(), vk.raw.LayerProperties {})
+        let props_buf: Vec<vk.raw.LayerProperties> = Vec.with_capacity(count.to_u64())
+        for _i in 0..count.to_u64() {
+            props_buf.push(vk.raw.LayerProperties {})
+        }
         let props_mut = props_buf.view_of_mut()
         let count_mut2 = count_buf.view_of_mut()
         let rc2 = vk.raw.VkIndirect.vk_enumerate_instance_layer_properties(fp, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_layer_props(mut props_mut))
@@ -363,8 +409,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn enumerate_physical_devices(inst: Instance) -> Vec<PhysicalDevice> fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.enumerate_physical_devices, "vkEnumeratePhysicalDevices")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.enumerate_physical_devices }, "vkEnumeratePhysicalDevices")?
         let count_buf: Vec<u32> = Vec.filled(1, 0u32)
         let count_mut = count_buf.view_of_mut()
         let rc1 = vk.raw.VkIndirect.vk_enumerate_physical_devices(fp, inst.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
@@ -389,26 +434,24 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn physical_device_info(inst: Instance, pdev: PhysicalDevice) -> PhysicalDeviceInfo fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_properties, "vkGetPhysicalDeviceProperties")?
-        let props_buf: Vec<vk.raw.PhysicalDeviceProperties> = Vec.filled(1, vk.raw.PhysicalDeviceProperties {})
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_properties }, "vkGetPhysicalDeviceProperties")?
+        let props_buf: Vec<vk.raw.PhysicalDeviceProperties> = [vk.raw.PhysicalDeviceProperties {}]
         let props_mut = props_buf.view_of_mut()
         vk.raw.VkIndirect.vk_get_physical_device_properties(fp, pdev.raw, VkShim.addr_mut_pdev_props(mut props_mut))
-        let p = props_buf[0]
-        keep(props_buf)
-        PhysicalDeviceInfo {
-            name: decode_c_str_256(p.device_name)
-            kind: PhysicalDeviceKind.from_raw(p.device_type)
-            api_version: p.api_version
-            driver_version: p.driver_version
-            vendor_id: p.vendor_id
-            device_id: p.device_id
+        let info = PhysicalDeviceInfo {
+            name: decode_c_str_256(props_buf[0].device_name)
+            kind: PhysicalDeviceKind.from_raw(props_buf[0].device_type)
+            api_version: props_buf[0].api_version
+            driver_version: props_buf[0].driver_version
+            vendor_id: props_buf[0].vendor_id
+            device_id: props_buf[0].device_id
         }
+        keep(props_buf)
+        info
     }
 
     fn queue_family_properties(inst: Instance, pdev: PhysicalDevice) -> Vec<QueueFamilyInfo> fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_queue_family_properties, "vkGetPhysicalDeviceQueueFamilyProperties")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_queue_family_properties }, "vkGetPhysicalDeviceQueueFamilyProperties")?
         let count_buf: Vec<u32> = Vec.filled(1, 0u32)
         let count_mut = count_buf.view_of_mut()
         vk.raw.VkIndirect.vk_get_physical_device_queue_family_properties(fp, pdev.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
@@ -437,49 +480,49 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn memory_properties(inst: Instance, pdev: PhysicalDevice) -> MemoryProperties fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_memory_properties, "vkGetPhysicalDeviceMemoryProperties")?
-        let props_buf: Vec<vk.raw.PhysicalDeviceMemoryProperties> = Vec.filled(1, vk.raw.PhysicalDeviceMemoryProperties {})
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_memory_properties }, "vkGetPhysicalDeviceMemoryProperties")?
+        let props_buf: Vec<vk.raw.PhysicalDeviceMemoryProperties> = [vk.raw.PhysicalDeviceMemoryProperties {}]
         let props_mut = props_buf.view_of_mut()
         vk.raw.VkIndirect.vk_get_physical_device_memory_properties(fp, pdev.raw, VkShim.addr_mut_mem_props(mut props_mut))
-        let mp = props_buf[0]
-        keep(props_buf)
 
-        let types: Vec<MemoryTypeInfo> = Vec.with_capacity(mp.memory_type_count.to_u64())
-        for i in 0..mp.memory_type_count.to_u64() {
+        let type_count = props_buf[0].memory_type_count.to_u64()
+        let types: Vec<MemoryTypeInfo> = Vec.with_capacity(type_count)
+        for i in 0..type_count {
             if i < 32 {
-                let mt = mp.memory_types[i]
                 types.push(MemoryTypeInfo {
                     index: i.to_u32()
-                    property_flags: mt.property_flags
-                    heap_index: mt.heap_index
+                    property_flags: props_buf[0].memory_types[i].property_flags
+                    heap_index: props_buf[0].memory_types[i].heap_index
                 })
             }
         }
-        let heaps: Vec<MemoryHeapInfo> = Vec.with_capacity(mp.memory_heap_count.to_u64())
-        for i in 0..mp.memory_heap_count.to_u64() {
+        let heap_count = props_buf[0].memory_heap_count.to_u64()
+        let heaps: Vec<MemoryHeapInfo> = Vec.with_capacity(heap_count)
+        for i in 0..heap_count {
             if i < 16 {
-                let mh = mp.memory_heaps[i]
                 heaps.push(MemoryHeapInfo {
                     index: i.to_u32()
-                    size: mh.size
-                    flags: mh.flags
+                    size: props_buf[0].memory_heaps[i].size
+                    flags: props_buf[0].memory_heaps[i].flags
                 })
             }
         }
+        keep(props_buf)
         MemoryProperties { types, heaps }
     }
 
     fn device_extensions(inst: Instance, pdev: PhysicalDevice) -> Vec<ExtensionInfo> fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.enumerate_device_extension_properties, "vkEnumerateDeviceExtensionProperties")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.enumerate_device_extension_properties }, "vkEnumerateDeviceExtensionProperties")?
         let count_buf: Vec<u32> = Vec.filled(1, 0u32)
         let count_mut = count_buf.view_of_mut()
         let rc1 = vk.raw.VkIndirect.vk_enumerate_device_extension_properties(fp, pdev.raw, 0u64, VkShim.addr_mut_u32s(mut count_mut), 0u64)
         check_vk_result(rc1)?
         let count = count_buf[0]
         if count == 0u32 { return [] }
-        let props_buf: Vec<vk.raw.ExtensionProperties> = Vec.filled(count.to_u64(), vk.raw.ExtensionProperties {})
+        let props_buf: Vec<vk.raw.ExtensionProperties> = Vec.with_capacity(count.to_u64())
+        for _i in 0..count.to_u64() {
+            props_buf.push(vk.raw.ExtensionProperties {})
+        }
         let count_mut2 = count_buf.view_of_mut()
         let props_mut = props_buf.view_of_mut()
         let rc2 = vk.raw.VkIndirect.vk_enumerate_device_extension_properties(fp, pdev.raw, 0u64, VkShim.addr_mut_u32s(mut count_mut2), VkShim.addr_mut_ext_props(mut props_mut))
@@ -503,8 +546,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         if desc.queues.is_empty() {
             fail Error { kind: .Validation { message: "DeviceDesc.queues must not be empty" } }
         }
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.create_device, "vkCreateDevice")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.create_device }, "vkCreateDevice")?
 
         let prio_bufs: Vec<Vec<f32>> = Vec.with_capacity(desc.queues.len())
         let qcis: Vec<vk.raw.DeviceQueueCreateInfo> = Vec.with_capacity(desc.queues.len())
@@ -546,12 +588,17 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
         let dev_raw = out_dev[0]
         keep(out_dev)
-        let dtable = if it.get_device_proc_addr != 0u64 {
-            vk.raw.DeviceTable.load(it.get_device_proc_addr, dev_raw, it)
-        } else {
-            vk.raw.DeviceTable.load(0u64, dev_raw, it)
-        }
         state.with { mut s =>
+            let dtable = match s.instances.get_view(inst.raw) {
+                .Some(it) => {
+                    if it.get_device_proc_addr != 0u64 {
+                        vk.raw.DeviceTable.load(it.get_device_proc_addr, dev_raw, it)
+                    } else {
+                        vk.raw.DeviceTable.load(0u64, dev_raw, it)
+                    }
+                }
+                .None => fail Error { kind: .InvalidHandle { kind: "Instance", id: inst.raw } }
+            }
             s.devices.insert(dev_raw, dtable)
             s.device_inst.insert(dev_raw, inst.raw)
         }
@@ -572,8 +619,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn get_device_queue(dev: Device, family_index: u32, queue_index: u32) -> Queue fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.get_device_queue, "vkGetDeviceQueue")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.get_device_queue }, "vkGetDeviceQueue")?
         let out_q: Vec<u64> = Vec.filled(1, 0u64)
         let out_q_mut = out_q.view_of_mut()
         vk.raw.VkIndirect.vk_get_device_queue(fp, dev.raw, family_index, queue_index, VkShim.addr_mut_u64s(mut out_q_mut))
@@ -583,20 +629,17 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn device_wait_idle(dev: Device) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.device_wait_idle, "vkDeviceWaitIdle")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.device_wait_idle }, "vkDeviceWaitIdle")?
         check_vk_result(vk.raw.VkIndirect.vk_device_wait_idle(fp, dev.raw))?
     }
 
     fn queue_wait_idle(dev: Device, queue: Queue) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.queue_wait_idle, "vkQueueWaitIdle")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.queue_wait_idle }, "vkQueueWaitIdle")?
         check_vk_result(vk.raw.VkIndirect.vk_queue_wait_idle(fp, queue.raw))?
     }
 
     fn create_buffer(dev: Device, desc: BufferDesc) -> Buffer fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_buffer, "vkCreateBuffer")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_buffer }, "vkCreateBuffer")?
         let ci_buf: Vec<vk.raw.BufferCreateInfo> = [vk.raw.BufferCreateInfo {
             size: desc.size
             usage: desc.usage
@@ -614,17 +657,14 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn destroy_buffer(dev: Device, move buf: Buffer) {
         let Buffer { raw } = move buf
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.destroy_buffer != 0u64 {
-                vk.raw.VkIndirect.vk_destroy_buffer(dt.destroy_buffer, dev.raw, raw, 0u64)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.destroy_buffer })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_buffer(fp, dev.raw, raw, 0u64)
         }
     }
 
     fn buffer_memory_requirements(dev: Device, buf: Buffer) -> MemoryRequirements fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.get_buffer_memory_requirements, "vkGetBufferMemoryRequirements")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.get_buffer_memory_requirements }, "vkGetBufferMemoryRequirements")?
         let req_buf: Vec<vk.raw.MemoryRequirements> = Vec.filled(1, vk.raw.MemoryRequirements {})
         let req_mut = req_buf.view_of_mut()
         vk.raw.VkIndirect.vk_get_buffer_memory_requirements(fp, dev.raw, buf.raw, VkShim.addr_mut_mem_reqs(mut req_mut))
@@ -638,8 +678,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn allocate_memory(dev: Device, desc: MemoryAllocDesc) -> DeviceMemory fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.allocate_memory, "vkAllocateMemory")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.allocate_memory }, "vkAllocateMemory")?
         let flags_buf: Vec<vk.raw.MemoryAllocateFlagsInfo> = []
         let p_next: u64 = 0u64
         if !desc.flags.is_empty() {
@@ -664,23 +703,19 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn free_memory(dev: Device, move mem: DeviceMemory) {
         let DeviceMemory { raw } = move mem
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.free_memory != 0u64 {
-                vk.raw.VkIndirect.vk_free_memory(dt.free_memory, dev.raw, raw, 0u64)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.free_memory })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_free_memory(fp, dev.raw, raw, 0u64)
         }
     }
 
     fn bind_buffer_memory(dev: Device, buf: Buffer, mem: DeviceMemory, offset: u64) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.bind_buffer_memory, "vkBindBufferMemory")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.bind_buffer_memory }, "vkBindBufferMemory")?
         check_vk_result(vk.raw.VkIndirect.vk_bind_buffer_memory(fp, dev.raw, buf.raw, mem.raw, offset))?
     }
 
     fn map_memory(dev: Device, mem: DeviceMemory, offset: u64, size: u64) -> MappedPtr fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let map_fp = require_fp(dt.map_memory, "vkMapMemory")?
+        let map_fp = with_dev_fp(state, dev.raw, { t => t.map_memory }, "vkMapMemory")?
         let pp_data: Vec<u64> = Vec.filled(1, 0u64)
         let pp_mut = pp_data.view_of_mut()
         let rc = vk.raw.VkIndirect.vk_map_memory(map_fp, dev.raw, mem.raw, offset, size, 0u32, VkShim.addr_mut_u64s(mut pp_mut))
@@ -694,11 +729,9 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn unmap_memory(dev: Device, mem: DeviceMemory) {
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.unmap_memory != 0u64 {
-                vk.raw.VkIndirect.vk_unmap_memory(dt.unmap_memory, dev.raw, mem.raw)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.unmap_memory })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_unmap_memory(fp, dev.raw, mem.raw)
         }
     }
 
@@ -707,7 +740,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         if ptr.raw == 0u64 {
             fail Error { kind: .Validation { message: "write_mapped_ptr called with null MappedPtr" } }
         }
-        let _dt = get_dev_table(state, dev.raw)?
+        check_dev_live(state, dev.raw)?
         let _mem_raw = mem.raw
         let src_addr = VkShim.addr_u8s(data)
         VkShim.memcpy(ptr.raw + offset, src_addr, data.len())
@@ -719,7 +752,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         if ptr.raw == 0u64 {
             fail Error { kind: .Validation { message: "read_mapped_ptr called with null MappedPtr" } }
         }
-        let _dt = get_dev_table(state, dev.raw)?
+        check_dev_live(state, dev.raw)?
         let _mem_raw = mem.raw
         let out: Vec<u8> = Vec.filled(len, 0u8)
         let out_mut = out.view_of_mut()
@@ -729,8 +762,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn buffer_device_address(dev: Device, buf: Buffer) -> u64 fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.get_buffer_device_address, "vkGetBufferDeviceAddress")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.get_buffer_device_address }, "vkGetBufferDeviceAddress")?
         let info_buf: Vec<vk.raw.BufferDeviceAddressInfo> = [vk.raw.BufferDeviceAddressInfo {
             buffer: vk.raw.RawBuffer { raw: buf.raw }
         }]
@@ -740,8 +772,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_image(dev: Device, desc: ImageDesc) -> Image fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_image, "vkCreateImage")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_image }, "vkCreateImage")?
         let ci_buf: Vec<vk.raw.ImageCreateInfo> = [vk.raw.ImageCreateInfo {
             image_type: desc.image_type
             format: desc.format
@@ -766,17 +797,14 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn destroy_image(dev: Device, move img: Image) {
         let Image { raw } = move img
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.destroy_image != 0u64 {
-                vk.raw.VkIndirect.vk_destroy_image(dt.destroy_image, dev.raw, raw, 0u64)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.destroy_image })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_image(fp, dev.raw, raw, 0u64)
         }
     }
 
     fn image_memory_requirements(dev: Device, img: Image) -> MemoryRequirements fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.get_image_memory_requirements, "vkGetImageMemoryRequirements")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.get_image_memory_requirements }, "vkGetImageMemoryRequirements")?
         let req_buf: Vec<vk.raw.MemoryRequirements> = Vec.filled(1, vk.raw.MemoryRequirements {})
         let req_mut = req_buf.view_of_mut()
         vk.raw.VkIndirect.vk_get_image_memory_requirements(fp, dev.raw, img.raw, VkShim.addr_mut_mem_reqs(mut req_mut))
@@ -790,16 +818,14 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn bind_image_memory(dev: Device, img: Image, mem: DeviceMemory, offset: u64) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.bind_image_memory, "vkBindImageMemory")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.bind_image_memory }, "vkBindImageMemory")?
         check_vk_result(vk.raw.VkIndirect.vk_bind_image_memory(fp, dev.raw, img.raw, mem.raw, offset))?
     }
 
     fn write_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, data: [u8]) fails { Error } {
         if data.len() == 0 { return }
-        let dt = get_dev_table(state, dev.raw)?
-        let map_fp = require_fp(dt.map_memory, "vkMapMemory")?
-        let unmap_fp = require_fp(dt.unmap_memory, "vkUnmapMemory")?
+        let map_fp = with_dev_fp(state, dev.raw, { t => t.map_memory }, "vkMapMemory")?
+        let unmap_fp = with_dev_fp(state, dev.raw, { t => t.unmap_memory }, "vkUnmapMemory")?
         let pp_data: Vec<u64> = Vec.filled(1, 0u64)
         let pp_mut = pp_data.view_of_mut()
         let rc = vk.raw.VkIndirect.vk_map_memory(map_fp, dev.raw, mem.raw, offset, data.len(), 0u32, VkShim.addr_mut_u64s(mut pp_mut))
@@ -818,9 +844,8 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn read_mapped_memory(dev: Device, mem: DeviceMemory, offset: u64, len: u64) -> Vec<u8> fails { Error } {
         if len == 0 { return [] }
-        let dt = get_dev_table(state, dev.raw)?
-        let map_fp = require_fp(dt.map_memory, "vkMapMemory")?
-        let unmap_fp = require_fp(dt.unmap_memory, "vkUnmapMemory")?
+        let map_fp = with_dev_fp(state, dev.raw, { t => t.map_memory }, "vkMapMemory")?
+        let unmap_fp = with_dev_fp(state, dev.raw, { t => t.unmap_memory }, "vkUnmapMemory")?
         let pp_data: Vec<u64> = Vec.filled(1, 0u64)
         let pp_mut = pp_data.view_of_mut()
         let rc = vk.raw.VkIndirect.vk_map_memory(map_fp, dev.raw, mem.raw, offset, len, 0u32, VkShim.addr_mut_u64s(mut pp_mut))
@@ -840,8 +865,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_fence(dev: Device, desc: FenceDesc) -> Fence fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_fence, "vkCreateFence")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_fence }, "vkCreateFence")?
         let flags = if desc.signaled { vk.raw.FENCE_CREATE_SIGNALED_BIT } else { vk.raw.FenceCreateFlags.empty() }
         let ci_buf: Vec<vk.raw.FenceCreateInfo> = [vk.raw.FenceCreateInfo { flags }]
         let out_f: Vec<u64> = Vec.filled(1, 0u64)
@@ -856,17 +880,14 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn destroy_fence(dev: Device, move fence: Fence) {
         let Fence { raw } = move fence
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.destroy_fence != 0u64 {
-                vk.raw.VkIndirect.vk_destroy_fence(dt.destroy_fence, dev.raw, raw, 0u64)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.destroy_fence })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_fence(fp, dev.raw, raw, 0u64)
         }
     }
 
     fn wait_for_fence(dev: Device, fence: Fence, timeout_ns: u64) -> bool fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.wait_for_fences, "vkWaitForFences")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.wait_for_fences }, "vkWaitForFences")?
         let f_buf: Vec<u64> = [fence.raw]
         let rc = vk.raw.VkIndirect.vk_wait_for_fences(fp, dev.raw, 1u32, VkShim.addr_u64s(f_buf), 1u32, timeout_ns)
         keep(f_buf)
@@ -879,8 +900,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn reset_fence(dev: Device, fence: Fence) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.reset_fences, "vkResetFences")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.reset_fences }, "vkResetFences")?
         let f_buf: Vec<u64> = [fence.raw]
         let rc = vk.raw.VkIndirect.vk_reset_fences(fp, dev.raw, 1u32, VkShim.addr_u64s(f_buf))
         keep(f_buf)
@@ -888,8 +908,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn fence_is_signaled(dev: Device, fence: Fence) -> bool fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.get_fence_status, "vkGetFenceStatus")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.get_fence_status }, "vkGetFenceStatus")?
         let rc = vk.raw.VkIndirect.vk_get_fence_status(fp, dev.raw, fence.raw)
         if rc == vk.raw.SUCCESS.raw {
             true
@@ -902,8 +921,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_semaphore(dev: Device) -> Semaphore fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_semaphore, "vkCreateSemaphore")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_semaphore }, "vkCreateSemaphore")?
         let ci_buf: Vec<vk.raw.SemaphoreCreateInfo> = [vk.raw.SemaphoreCreateInfo {}]
         let out_s: Vec<u64> = Vec.filled(1, 0u64)
         let out_s_mut = out_s.view_of_mut()
@@ -917,17 +935,14 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn destroy_semaphore(dev: Device, move sem: Semaphore) {
         let Semaphore { raw } = move sem
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.destroy_semaphore != 0u64 {
-                vk.raw.VkIndirect.vk_destroy_semaphore(dt.destroy_semaphore, dev.raw, raw, 0u64)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.destroy_semaphore })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_semaphore(fp, dev.raw, raw, 0u64)
         }
     }
 
     fn create_command_pool(dev: Device, desc: CommandPoolDesc) -> CommandPool fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_command_pool, "vkCreateCommandPool")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_command_pool }, "vkCreateCommandPool")?
         let ci_buf: Vec<vk.raw.CommandPoolCreateInfo> = [vk.raw.CommandPoolCreateInfo {
             flags: desc.flags
             queue_family_index: desc.queue_family_index
@@ -944,17 +959,14 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn destroy_command_pool(dev: Device, move pool: CommandPool) {
         let CommandPool { raw } = move pool
-        let dt_opt = state.with { s => s.devices.get_cloned(dev.raw) }
-        if dt_opt is .Some(dt) {
-            if dt.destroy_command_pool != 0u64 {
-                vk.raw.VkIndirect.vk_destroy_command_pool(dt.destroy_command_pool, dev.raw, raw, 0u64)
-            }
+        let fp = with_dev_fp_opt(state, dev.raw, { t => t.destroy_command_pool })
+        if fp != 0u64 {
+            vk.raw.VkIndirect.vk_destroy_command_pool(fp, dev.raw, raw, 0u64)
         }
     }
 
     fn allocate_command_buffer(dev: Device, pool: CommandPool) -> CommandBuffer fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.allocate_command_buffers, "vkAllocateCommandBuffers")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.allocate_command_buffers }, "vkAllocateCommandBuffers")?
         let ai_buf: Vec<vk.raw.CommandBufferAllocateInfo> = [vk.raw.CommandBufferAllocateInfo {
             command_pool: vk.raw.RawCommandPool { raw: pool.raw }
             level: vk.raw.COMMAND_BUFFER_LEVEL_PRIMARY
@@ -977,16 +989,8 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn begin_command_buffer(dev: Device, move cmd: CommandBuffer, one_time_submit: bool) -> RecordingCommandBuffer fails { Error } {
         let CommandBuffer { raw, pool_raw } = move cmd
-        let dt = try {
-            get_dev_table(state, dev.raw)?
-        } catch {
-            e => {
-                live_free_cb(state, dev.raw, pool_raw, raw)
-                fail e
-            }
-        }
         let fp = try {
-            require_fp(dt.begin_command_buffer, "vkBeginCommandBuffer")?
+            with_dev_fp(state, dev.raw, { t => t.begin_command_buffer }, "vkBeginCommandBuffer")?
         } catch {
             e => {
                 live_free_cb(state, dev.raw, pool_raw, raw)
@@ -1009,8 +1013,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn cmd_copy_buffer(dev: Device, mut rec: RecordingCommandBuffer, src: Buffer, dst: Buffer, src_offset: u64, dst_offset: u64, size: u64) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_copy_buffer, "vkCmdCopyBuffer")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_copy_buffer }, "vkCmdCopyBuffer")?
         let region_buf: Vec<vk.raw.BufferCopy> = [vk.raw.BufferCopy { src_offset, dst_offset, size }]
         vk.raw.VkIndirect.vk_cmd_copy_buffer(fp, rec.raw, src.raw, dst.raw, 1u32, VkShim.addr_buf_copy(region_buf))
         keep(region_buf)
@@ -1018,16 +1021,8 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn end_command_buffer(dev: Device, move rec: RecordingCommandBuffer) -> ExecutableCommandBuffer fails { Error } {
         let RecordingCommandBuffer { raw, pool_raw } = move rec
-        let dt = try {
-            get_dev_table(state, dev.raw)?
-        } catch {
-            e => {
-                live_free_cb(state, dev.raw, pool_raw, raw)
-                fail e
-            }
-        }
         let fp = try {
-            require_fp(dt.end_command_buffer, "vkEndCommandBuffer")?
+            with_dev_fp(state, dev.raw, { t => t.end_command_buffer }, "vkEndCommandBuffer")?
         } catch {
             e => {
                 live_free_cb(state, dev.raw, pool_raw, raw)
@@ -1044,16 +1039,8 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
 
     fn reset_command_buffer(dev: Device, move exec: ExecutableCommandBuffer) -> CommandBuffer fails { Error } {
         let ExecutableCommandBuffer { raw, pool_raw } = move exec
-        let dt = try {
-            get_dev_table(state, dev.raw)?
-        } catch {
-            e => {
-                live_free_cb(state, dev.raw, pool_raw, raw)
-                fail e
-            }
-        }
         let fp = try {
-            require_fp(dt.reset_command_buffer, "vkResetCommandBuffer")?
+            with_dev_fp(state, dev.raw, { t => t.reset_command_buffer }, "vkResetCommandBuffer")?
         } catch {
             e => {
                 live_free_cb(state, dev.raw, pool_raw, raw)
@@ -1069,8 +1056,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn queue_submit_one(dev: Device, queue: Queue, exec: ExecutableCommandBuffer, fence: Option<view Fence>) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.queue_submit, "vkQueueSubmit")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.queue_submit }, "vkQueueSubmit")?
         let cb_buf: Vec<u64> = [exec.raw]
         let submit_buf: Vec<vk.raw.SubmitInfo> = [vk.raw.SubmitInfo {
             command_buffer_count: 1u32
@@ -1095,8 +1081,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         signal_sem: Option<view Semaphore>,
         fence: Option<view Fence>,
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.queue_submit, "vkQueueSubmit")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.queue_submit }, "vkQueueSubmit")?
         let cb_buf: Vec<u64> = [exec.raw]
         let wait_buf: Vec<u64> = match wait_sem {
             .Some(s) => [s.raw]
@@ -1137,7 +1122,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn adopt_surface(inst: Instance, raw_handle: u64) -> Surface fails { Error } {
-        let _it = get_inst_table(state, inst.raw)?
+        check_inst_live(state, inst.raw)?
         if raw_handle == 0u64 {
             fail Error { kind: .InvalidHandle { kind: "Surface", id: 0u64 } }
         }
@@ -1158,8 +1143,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn surface_support(inst: Instance, pdev: PhysicalDevice, queue_family: u32, surface: Surface) -> bool fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_surface_support_khr, "vkGetPhysicalDeviceSurfaceSupportKHR")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_surface_support_khr }, "vkGetPhysicalDeviceSurfaceSupportKHR")?
         let out_buf: Vec<u32> = [0u32]
         let out_mut = out_buf.view_of_mut()
         let rc = vk.raw.VkIndirect.vk_get_physical_device_surface_support_khr(fp, pdev.raw, queue_family, surface.raw, VkShim.addr_mut_u32s(mut out_mut))
@@ -1169,8 +1153,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn surface_capabilities(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> SurfaceCapabilities fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_surface_capabilities_khr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_surface_capabilities_khr }, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?
         let buf: Vec<vk.raw.SurfaceCapabilitiesKHR> = [vk.raw.SurfaceCapabilitiesKHR {}]
         let buf_mut = buf.view_of_mut()
         let rc = vk.raw.VkIndirect.vk_get_physical_device_surface_capabilities_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_surface_caps(mut buf_mut))
@@ -1190,8 +1173,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn surface_formats(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> Vec<SurfaceFormat> fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_surface_formats_khr, "vkGetPhysicalDeviceSurfaceFormatsKHR")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_surface_formats_khr }, "vkGetPhysicalDeviceSurfaceFormatsKHR")?
         let count_buf: Vec<u32> = [0u32]
         let count_mut = count_buf.view_of_mut()
         let rc1 = vk.raw.VkIndirect.vk_get_physical_device_surface_formats_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
@@ -1216,8 +1198,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn surface_present_modes(inst: Instance, pdev: PhysicalDevice, surface: Surface) -> Vec<vk.raw.PresentModeKHR> fails { Error } {
-        let it = get_inst_table(state, inst.raw)?
-        let fp = require_fp(it.get_physical_device_surface_present_modes_khr, "vkGetPhysicalDeviceSurfacePresentModesKHR")?
+        let fp = with_inst_fp(state, inst.raw, { t => t.get_physical_device_surface_present_modes_khr }, "vkGetPhysicalDeviceSurfacePresentModesKHR")?
         let count_buf: Vec<u32> = [0u32]
         let count_mut = count_buf.view_of_mut()
         let rc1 = vk.raw.VkIndirect.vk_get_physical_device_surface_present_modes_khr(fp, pdev.raw, surface.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
@@ -1247,8 +1228,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         desc: SwapchainDesc,
         old_swapchain: Option<view SwapchainHandle>,
     ) -> SwapchainHandle fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_swapchain_khr, "vkCreateSwapchainKHR")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_swapchain_khr }, "vkCreateSwapchainKHR")?
         let old_raw = match old_swapchain {
             .Some(sc) => sc.raw
             .None => 0u64
@@ -1292,8 +1272,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn swapchain_images(dev: Device, swapchain: SwapchainHandle) -> Vec<SwapchainImage> fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.get_swapchain_images_khr, "vkGetSwapchainImagesKHR")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.get_swapchain_images_khr }, "vkGetSwapchainImagesKHR")?
         let count_buf: Vec<u32> = [0u32]
         let count_mut = count_buf.view_of_mut()
         let rc1 = vk.raw.VkIndirect.vk_get_swapchain_images_khr(fp, dev.raw, swapchain.raw, VkShim.addr_mut_u32s(mut count_mut), 0u64)
@@ -1324,8 +1303,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         signal_semaphore: Option<view Semaphore>,
         signal_fence: Option<view Fence>,
     ) -> AcquireResult fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.acquire_next_image_khr, "vkAcquireNextImageKHR")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.acquire_next_image_khr }, "vkAcquireNextImageKHR")?
         let sem_raw = match signal_semaphore {
             .Some(s) => s.raw
             .None => 0u64
@@ -1356,8 +1334,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         image_index: u32,
         wait_semaphore: Option<view Semaphore>,
     ) -> PresentResult fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.queue_present_khr, "vkQueuePresentKHR")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.queue_present_khr }, "vkQueuePresentKHR")?
         let wait_buf: Vec<u64> = match wait_semaphore {
             .Some(s) => [s.raw]
             .None => []
@@ -1387,8 +1364,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_image_view(dev: Device, image: Image, desc: ImageViewDesc) -> ImageView fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_image_view, "vkCreateImageView")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_image_view }, "vkCreateImageView")?
         let ci_buf: Vec<vk.raw.ImageViewCreateInfo> = [vk.raw.ImageViewCreateInfo {
             image: vk.raw.RawImage { raw: image.raw }
             view_type: desc.view_type
@@ -1418,8 +1394,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_swapchain_image_view(dev: Device, image: SwapchainImage, desc: ImageViewDesc) -> ImageView fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_image_view, "vkCreateImageView")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_image_view }, "vkCreateImageView")?
         let ci_buf: Vec<vk.raw.ImageViewCreateInfo> = [vk.raw.ImageViewCreateInfo {
             image: vk.raw.RawImage { raw: image.raw }
             view_type: desc.view_type
@@ -1462,8 +1437,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_render_pass(dev: Device, desc: RenderPassDesc) -> RenderPass fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_render_pass, "vkCreateRenderPass")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_render_pass }, "vkCreateRenderPass")?
         let attachments: Vec<vk.raw.AttachmentDescription> = [vk.raw.AttachmentDescription {
             format: desc.color_attachment.format
             samples: vk.raw.SAMPLE_COUNT_1_BIT
@@ -1557,8 +1531,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         depth_view: Option<view ImageView>,
         desc: FramebufferDesc,
     ) -> Framebuffer fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_framebuffer, "vkCreateFramebuffer")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_framebuffer }, "vkCreateFramebuffer")?
         let att_buf: Vec<u64> = [color_view.raw]
         if depth_view is .Some(dv) {
             att_buf.push(dv.raw)
@@ -1596,8 +1569,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_shader_module(dev: Device, spirv_words: [u32]) -> ShaderModule fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_shader_module, "vkCreateShaderModule")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_shader_module }, "vkCreateShaderModule")?
         if spirv_words.is_empty() {
             fail Error { kind: .Validation { message: "empty SPIR-V shader module" } }
         }
@@ -1634,8 +1606,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_pipeline_layout(dev: Device, desc: PipelineLayoutDesc) -> PipelineLayout fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_pipeline_layout, "vkCreatePipelineLayout")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_pipeline_layout }, "vkCreatePipelineLayout")?
         let raw_layouts: Vec<u64> = Vec.with_capacity(desc.set_layouts.len())
         for sl in desc.set_layouts {
             raw_layouts.push(sl.raw)
@@ -1687,8 +1658,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         frag_shader: ShaderModule,
         desc: GraphicsPipelineDesc,
     ) -> Pipeline fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_graphics_pipelines, "vkCreateGraphicsPipelines")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_graphics_pipelines }, "vkCreateGraphicsPipelines")?
 
         let vert_name = to_nul_bytes(desc.vertex_entry)
         let frag_name = to_nul_bytes(desc.fragment_entry)
@@ -1837,8 +1807,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         clear_color: ClearColor,
         clear_depth: Option<f32>,
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_begin_render_pass, "vkCmdBeginRenderPass")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_begin_render_pass }, "vkCmdBeginRenderPass")?
         let clears: Vec<vk.raw.ClearValue> = [encode_clear_color(clear_color)]
         if clear_depth is .Some(d) {
             clears.push(encode_clear_depth(d))
@@ -1859,20 +1828,17 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn cmd_end_render_pass(dev: Device, mut rec: RecordingCommandBuffer) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_end_render_pass, "vkCmdEndRenderPass")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_end_render_pass }, "vkCmdEndRenderPass")?
         vk.raw.VkIndirect.vk_cmd_end_render_pass(fp, rec.raw)
     }
 
     fn cmd_bind_graphics_pipeline(dev: Device, mut rec: RecordingCommandBuffer, pipe: Pipeline) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_bind_pipeline, "vkCmdBindPipeline")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_bind_pipeline }, "vkCmdBindPipeline")?
         vk.raw.VkIndirect.vk_cmd_bind_pipeline(fp, rec.raw, vk.raw.PIPELINE_BIND_POINT_GRAPHICS.raw, pipe.raw)
     }
 
     fn cmd_set_viewport(dev: Device, mut rec: RecordingCommandBuffer, vp: ViewportDesc) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_set_viewport, "vkCmdSetViewport")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_set_viewport }, "vkCmdSetViewport")?
         let vp_buf: Vec<vk.raw.Viewport> = [vk.raw.Viewport {
             x: vp.x
             y: vp.y
@@ -1886,8 +1852,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn cmd_set_scissor(dev: Device, mut rec: RecordingCommandBuffer, sc: Rect2DDesc) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_set_scissor, "vkCmdSetScissor")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_set_scissor }, "vkCmdSetScissor")?
         let sc_buf: Vec<vk.raw.Rect2D> = [vk.raw.Rect2D {
             offset: vk.raw.Offset2D { x: sc.x, y: sc.y }
             extent: vk.raw.Extent2D { width: sc.width, height: sc.height }
@@ -1897,8 +1862,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn cmd_bind_vertex_buffer(dev: Device, mut rec: RecordingCommandBuffer, binding: u32, buf: Buffer, offset: u64) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_bind_vertex_buffers }, "vkCmdBindVertexBuffers")?
         let b_buf: Vec<u64> = [buf.raw]
         let o_buf: Vec<u64> = [offset]
         vk.raw.VkIndirect.vk_cmd_bind_vertex_buffers(fp, rec.raw, binding, 1u32, VkShim.addr_u64s(b_buf), VkShim.addr_u64s(o_buf))
@@ -1907,8 +1871,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn cmd_bind_index_buffer(dev: Device, mut rec: RecordingCommandBuffer, buf: Buffer, offset: u64, index_type: vk.raw.IndexType) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_bind_index_buffer }, "vkCmdBindIndexBuffer")?
         vk.raw.VkIndirect.vk_cmd_bind_index_buffer(fp, rec.raw, buf.raw, offset, index_type.raw)
     }
 
@@ -1920,8 +1883,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         offset: u32,
         data: [u8],
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_push_constants, "vkCmdPushConstants")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_push_constants }, "vkCmdPushConstants")?
         if data.is_empty() { return }
         let buf: Vec<u8> = Vec.with_capacity(data.len())
         for i in 0..data.len() {
@@ -1932,8 +1894,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn cmd_draw(dev: Device, mut rec: RecordingCommandBuffer, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_draw, "vkCmdDraw")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_draw }, "vkCmdDraw")?
         vk.raw.VkIndirect.vk_cmd_draw(fp, rec.raw, vertex_count, instance_count, first_vertex, first_instance)
     }
 
@@ -1946,14 +1907,12 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         vertex_offset: i32,
         first_instance: u32,
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_draw_indexed, "vkCmdDrawIndexed")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_draw_indexed }, "vkCmdDrawIndexed")?
         vk.raw.VkIndirect.vk_cmd_draw_indexed(fp, rec.raw, index_count, instance_count, first_index, vertex_offset, first_instance)
     }
 
     fn create_sampler(dev: Device, desc: SamplerDesc) -> Sampler fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_sampler, "vkCreateSampler")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_sampler }, "vkCreateSampler")?
         let ci_buf: Vec<vk.raw.SamplerCreateInfo> = [vk.raw.SamplerCreateInfo {
             mag_filter: desc.mag_filter
             min_filter: desc.min_filter
@@ -1989,8 +1948,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_descriptor_set_layout(dev: Device, desc: DescriptorSetLayoutDesc) -> DescriptorSetLayout fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_descriptor_set_layout, "vkCreateDescriptorSetLayout")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_descriptor_set_layout }, "vkCreateDescriptorSetLayout")?
         let bindings: Vec<vk.raw.DescriptorSetLayoutBinding> = Vec.with_capacity(desc.bindings.len())
         for b in desc.bindings {
             bindings.push(vk.raw.DescriptorSetLayoutBinding {
@@ -2029,8 +1987,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn create_descriptor_pool(dev: Device, desc: DescriptorPoolDesc) -> DescriptorPool fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.create_descriptor_pool, "vkCreateDescriptorPool")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.create_descriptor_pool }, "vkCreateDescriptorPool")?
         let sizes: Vec<vk.raw.DescriptorPoolSize> = Vec.with_capacity(desc.pool_sizes.len())
         for ps in desc.pool_sizes {
             sizes.push(vk.raw.DescriptorPoolSize {
@@ -2068,8 +2025,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
     }
 
     fn allocate_descriptor_set(dev: Device, pool: DescriptorPool, layout: DescriptorSetLayout) -> DescriptorSet fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.allocate_descriptor_sets, "vkAllocateDescriptorSets")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.allocate_descriptor_sets }, "vkAllocateDescriptorSets")?
         let layout_buf: Vec<u64> = [layout.raw]
         let ai_buf: Vec<vk.raw.DescriptorSetAllocateInfo> = [vk.raw.DescriptorSetAllocateInfo {
             descriptor_pool: vk.raw.RawDescriptorPool { raw: pool.raw }
@@ -2096,8 +2052,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         image_view: ImageView,
         image_layout: vk.raw.ImageLayout,
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.update_descriptor_sets, "vkUpdateDescriptorSets")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.update_descriptor_sets }, "vkUpdateDescriptorSets")?
         let img_info: Vec<vk.raw.DescriptorImageInfo> = [vk.raw.DescriptorImageInfo {
             sampler: vk.raw.RawSampler { raw: sampler.raw }
             image_view: vk.raw.RawImageView { raw: image_view.raw }
@@ -2123,8 +2078,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         first_set: u32,
         sets: [DescriptorSet],
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_bind_descriptor_sets, "vkCmdBindDescriptorSets")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_bind_descriptor_sets }, "vkCmdBindDescriptorSets")?
         if sets.is_empty() { return }
         let raw_sets: Vec<u64> = Vec.with_capacity(sets.len())
         for i in 0..sets.len() {
@@ -2152,8 +2106,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         dst_stage: vk.raw.PipelineStageFlags,
         barrier: ImageBarrierDesc,
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_pipeline_barrier }, "vkCmdPipelineBarrier")?
         let barriers: Vec<vk.raw.ImageMemoryBarrier> = [vk.raw.ImageMemoryBarrier {
             src_access_mask: barrier.src_access
             dst_access_mask: barrier.dst_access
@@ -2194,8 +2147,7 @@ pub layer Vk.Live(paths: Vec<str>): Vk needs { std.Unsafe, VkShim, vk.raw.VkIndi
         dst_layout: vk.raw.ImageLayout,
         copy: BufferImageCopyDesc,
     ) fails { Error } {
-        let dt = get_dev_table(state, dev.raw)?
-        let fp = require_fp(dt.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?
+        let fp = with_dev_fp(state, dev.raw, { t => t.cmd_copy_buffer_to_image }, "vkCmdCopyBufferToImage")?
         let regions: Vec<vk.raw.BufferImageCopy> = [vk.raw.BufferImageCopy {
             buffer_offset: copy.buffer_offset
             buffer_row_length: copy.buffer_row_length

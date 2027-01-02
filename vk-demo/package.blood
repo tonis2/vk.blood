@@ -1,8 +1,0 @@
-Package {
-    name: "vk_demo"
-    entry: "vk_demo.main"
-    ffi: Ffi {}
-    deps: [
-        Dep { name: "vk", allow_ffi: true }
-    ]
-}

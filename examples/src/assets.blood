@@ -1,4 +1,4 @@
-namespace vk_textured_cube
+namespace examples
 
 priv fn resolve_path(override_path: Option<str>, ws_rel: str, pkg_rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if override_path is .Some(p) {
@@ -13,13 +13,22 @@ priv fn resolve_path(override_path: Option<str>, ws_rel: str, pkg_rel: str) -> s
     }
 }
 
+/// Loads `cube.shady` from disk and compiles it to SPIR-V at runtime via `shady`.
+pub fn compile_cube_shader(
+    shader_path: Option<str>,
+) -> shady.Compiled needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, shady.Error } {
+    let path = resolve_path(shader_path, "examples/shaders/cube.shady", "shaders/cube.shady")?
+    let source = std.sys.Fs.read_text(path)?
+    shady.compile(source)?
+}
+
 /// Loads `textured_cube.shady` from disk and compiles it to SPIR-V at runtime via `shady`.
 pub fn compile_textured_cube_shader(
     shader_path: Option<str>,
 ) -> shady.Compiled needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, shady.Error } {
     let path = resolve_path(
         shader_path,
-        "vk-textured-cube/shaders/textured_cube.shady",
+        "examples/shaders/textured_cube.shady",
         "shaders/textured_cube.shady",
     )?
     let source = std.sys.Fs.read_text(path)?
@@ -30,11 +39,7 @@ pub fn compile_textured_cube_shader(
 pub fn load_texture_image(
     texture_path: Option<str>,
 ) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
-    let path = resolve_path(
-        texture_path,
-        "vk-textured-cube/assets/texture.png",
-        "assets/texture.png",
-    )?
+    let path = resolve_path(texture_path, "examples/assets/texture.png", "assets/texture.png")?
     let bytes = std.sys.Fs.read(path)?
     image.decode(bytes, image.Caps.default())?
 }

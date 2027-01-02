@@ -1,4 +1,4 @@
-namespace vk_demo
+namespace examples.demo
 
 priv fn run_demo() needs { vk.Vk, std.sys.Stdio } fails { vk.Error, std.sys.IoError, std.Malformed } {
     let ver = vk.Vk.instance_version()?
@@ -115,7 +115,7 @@ priv fn run_demo() needs { vk.Vk, std.sys.Stdio } fails { vk.Error, std.sys.IoEr
     let out_text = std.text.from_utf8_slice(out_bytes)?
     std.sys.Stdio.write_out("GPU copy verified: \"$out_text\"\n")?
 
-    // Phase 3: page-based MemoryAllocator + BufferManager device-local staged upload.
+    // Page-based MemoryAllocator + BufferManager device-local staged upload.
     let alloc = vk.MemoryAllocator.open(dev, vk.MemoryAllocatorConfig {
         mem_props: mp
         transfer_queue: queue
@@ -176,15 +176,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
     } catch {
         vk.Error { kind } => {
-            std.sys.Stdio.eprintln("vk_demo vulkan error: $kind")
+            std.sys.Stdio.eprintln("examples.demo vulkan error: $kind")
             1
         }
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("vk_demo I/O error: $kind ($path)")
+            std.sys.Stdio.eprintln("examples.demo I/O error: $kind ($path)")
             1
         }
         std.Malformed { at } => {
-            std.sys.Stdio.eprintln("vk_demo malformed UTF-8 at $at")
+            std.sys.Stdio.eprintln("examples.demo malformed UTF-8 at $at")
             1
         }
     }

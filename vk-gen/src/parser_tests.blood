@@ -28,6 +28,9 @@ priv const SAMPLE_VK_XML: str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <member><type>float</type> <name>float32</name>[4]</member>
       <member><type>uint32_t</type> <name>uint32</name>[4]</member>
     </type>
+    <type category="struct" name="VkLargeStruct">
+      <member><type>char</type> <name>name</name>[128]</member>
+    </type>
   </types>
   <enums name="API Constants" type="constants">
     <enum type="uint32_t" value="256" name="VK_MAX_PHYSICAL_DEVICE_NAME_SIZE"/>
@@ -67,6 +70,7 @@ priv const SAMPLE_VK_XML: str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <require>
       <type name="VkBufferCreateInfo"/>
       <type name="VkClearColorValue"/>
+      <type name="VkLargeStruct"/>
       <command name="vkEnumerateInstanceVersion"/>
       <command name="vkCreateBuffer"/>
       <command name="vkCmdSetBlendConstants"/>
@@ -96,7 +100,7 @@ test "parse_vk_xml handles vulkansc, bitfields, aliases, and ext offsets" {
     let reg = parsed.0
     assert reg.header_version == "341"
     assert reg.handles.len() == 3
-    assert reg.structs.len() == 3
+    assert reg.structs.len() == 4
     let bci = reg.structs[0]
     assert bci.name == "VkBufferCreateInfo"
     // scOnly skipped, maskLow:24 + maskHigh:8 packed into single bitfield_0.
@@ -136,6 +140,9 @@ test "emit_blood is deterministic and writes clean defaults and union layout" {
     assert g1.enums_blood.contains("OutOfHostMemory")
     assert g1.enums_blood.contains("SurfaceLostKhr")
     assert g1.enums_blood.contains("pub struct MemoryMapFlags")
+    assert g1.types_blood.contains("@repr(C) @derive(Copy)\npub struct BufferCreateInfo")
+    assert g1.types_blood.contains("@repr(C) @derive(Copy)\npub struct ClearColorValue")
+    assert g1.types_blood.contains("@repr(C)\npub struct LargeStruct")
     assert g1.types_blood.contains("pub s_type: StructureType = STRUCTURE_TYPE_BUFFER_CREATE_INFO")
     assert g1.types_blood.contains("pub raw: [u8; 16] = [0u8; 16]")
     assert g1.commands_blood.contains("@indirect fn vk_create_buffer(")

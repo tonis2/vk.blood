@@ -1,24 +1,33 @@
-namespace vk_textured_cube
+namespace examples
+
+priv fn assert_vert_and_frag(compiled: shady.Compiled) {
+    assert compiled.warnings.is_empty()
+    assert !compiled.words.is_empty()
+    assert compiled.words[0] == 0x07230203u32
+
+    let has_vert = for ep in compiled.entry_points {
+        if ep.name == "vert" && ep.stage == .Vertex { break true }
+    } else {
+        false
+    }
+    let has_frag = for ep in compiled.entry_points {
+        if ep.name == "frag" && ep.stage == .Fragment { break true }
+    } else {
+        false
+    }
+    assert has_vert
+    assert has_frag
+}
+
+test "cube.shady compiles cleanly with vert and frag entry points" {
+    provide { std.sys.Host } {
+        assert_vert_and_frag(compile_cube_shader(.None)?)
+    }
+}
 
 test "textured_cube.shady compiles cleanly with vert and frag entry points" {
     provide { std.sys.Host } {
-        let compiled = compile_textured_cube_shader(.None)?
-        assert compiled.warnings.is_empty()
-        assert !compiled.words.is_empty()
-        assert compiled.words[0] == 0x07230203u32
-
-        let has_vert = for ep in compiled.entry_points {
-            if ep.name == "vert" && ep.stage == .Vertex { break true }
-        } else {
-            false
-        }
-        let has_frag = for ep in compiled.entry_points {
-            if ep.name == "frag" && ep.stage == .Fragment { break true }
-        } else {
-            false
-        }
-        assert has_vert
-        assert has_frag
+        assert_vert_and_frag(compile_textured_cube_shader(.None)?)
     }
 }
 
@@ -107,14 +116,14 @@ test "sim textured cube pipeline setup and draw leak nothing" {
             push_constants: [vk.PushConstantRangeDesc {
                 stage_flags: vk.raw.SHADER_STAGE_VERTEX_BIT
                 offset: 0u32
-                size: vk.GpuBytes.gpu_stride<PushConstants>().to_u32()
+                size: vk.GpuBytes.gpu_stride<MvpModelPushConstants>().to_u32()
             }]
         })?
         defer vk.Vk.destroy_pipeline_layout(dev, move layout)
         let pipe = vk.Vk.create_graphics_pipeline(dev, rp, layout, shader_mod, shader_mod, vk.GraphicsPipelineDesc {
             vertex_entry: "vert"
             fragment_entry: "frag"
-            vertex_bindings: [vk.VertexBindingDesc { binding: 0u32, stride: vk.GpuBytes.gpu_stride<Vertex>().to_u32() }]
+            vertex_bindings: [vk.VertexBindingDesc { binding: 0u32, stride: vk.GpuBytes.gpu_stride<examples.textured_cube.Vertex>().to_u32() }]
             vertex_attributes: [
                 vk.VertexAttributeDesc { location: 0u32, binding: 0u32, format: vk.raw.FORMAT_R32G32B32_SFLOAT, offset: 0u32 },
                 vk.VertexAttributeDesc { location: 1u32, binding: 0u32, format: vk.raw.FORMAT_R32G32B32_SFLOAT, offset: 12u32 },

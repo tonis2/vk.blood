@@ -1,10 +1,10 @@
 Package {
-    name: "vk_cube"
-    entry: "vk_cube.main"
+    name: "examples"
     ffi: Ffi {}
     deps: [
         Dep { name: "vk", allow_ffi: true }
         Dep { name: "math", source: .Blood }
+        Dep { name: "image", source: .Blood }
         Dep {
             name: "shady"
             source: .Git {

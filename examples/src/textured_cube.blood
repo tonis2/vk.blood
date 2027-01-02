@@ -1,4 +1,4 @@
-namespace vk_textured_cube
+namespace examples.textured_cube
 
 @derive(Copy)
 pub struct Vertex {
@@ -102,12 +102,12 @@ priv fn parse_cli(args: Vec<str>) -> CliOptions {
 }
 
 priv fn run_textured_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, std.sys.Stdio } fails { win.Error, vk.Error, shady.Error, image.Error, std.sys.IoError, std.Malformed } {
-    let compiled = compile_textured_cube_shader(opts.shader_path)?
+    let compiled = examples.compile_textured_cube_shader(opts.shader_path)?
     for w in compiled.warnings {
         std.sys.Stdio.eprintln(w.render())
     }
-    let img = load_texture_image(opts.texture_path)?
-    std.sys.Stdio.write_out("vk-textured-cube: loaded texture ${img.w}x${img.h} (${img.pixels.len()} bytes RGBA8)\n")?
+    let img = examples.load_texture_image(opts.texture_path)?
+    std.sys.Stdio.write_out("examples.textured_cube: loaded texture ${img.w}x${img.h} (${img.pixels.len()} bytes RGBA8)\n")?
 
     let window = win.WindowHost.open(win.WindowDesc {
         title: "Blood Vulkan Textured Cube"
@@ -146,7 +146,7 @@ priv fn run_textured_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.s
 
     let queue = vk.Vk.get_device_queue(dev, sel.graphics_family, 0)?
     std.sys.Stdio.write_out(
-        "vk-textured-cube: backend=$backend GPU=\"${pinfo.name}\" initial=${init_state.physical_width()}x${init_state.physical_height()}\n"
+        "examples.textured_cube: backend=$backend GPU=\"${pinfo.name}\" initial=${init_state.physical_width()}x${init_state.physical_height()}\n"
     )?
 
     let init_w: u32 = if init_state.physical_width() > 0 { init_state.physical_width() } else { 800 }
@@ -235,7 +235,7 @@ priv fn run_textured_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.s
         push_constants: [vk.PushConstantRangeDesc {
             stage_flags: vk.raw.SHADER_STAGE_VERTEX_BIT
             offset: 0
-            size: vk.GpuBytes.gpu_stride<PushConstants>().to_u32()
+            size: vk.GpuBytes.gpu_stride<examples.MvpModelPushConstants>().to_u32()
         }]
     })?
     defer vk.Vk.destroy_pipeline_layout(dev, move layout)
@@ -255,7 +255,7 @@ priv fn run_textured_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.s
     defer vk.Vk.destroy_pipeline(dev, move pipe)
     defer vk.wait_idle_quiet(dev)
 
-    let cam = OrbitCamera { aspect: sc.extent().width.to_f32() / sc.extent().height.to_f32() }
+    let cam = examples.OrbitCamera { aspect: sc.extent().width.to_f32() / sc.extent().height.to_f32() }
     let spin: f32 = 0.0
     let rendered: u64 = 0
 
@@ -294,7 +294,7 @@ priv fn run_textured_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.s
         let ext = sc.extent()
         cam.set_aspect(ext.width.to_f32(), ext.height.to_f32())
         let mats = cam.mvp_and_model(spin)
-        let pc = PushConstants { mvp: mats.0, model: mats.1 }
+        let pc = examples.MvpModelPushConstants { mvp: mats.0, model: mats.1 }
         spin += 0.018
 
         let clear = vk.ClearColor { r: 0.07, g: 0.08, b: 0.11, a: 1.0 }
@@ -325,7 +325,7 @@ priv fn run_textured_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.s
     }
 
     vk.Vk.device_wait_idle(dev)?
-    std.sys.Stdio.write_out("vk-textured-cube: rendered and presented $rendered frame(s)\n")?
+    std.sys.Stdio.write_out("examples.textured_cube: rendered and presented $rendered frame(s)\n")?
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -339,35 +339,35 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     } catch {
         win.Error { kind } => {
-            std.sys.Stdio.eprintln("vk_textured_cube window error: $kind")
+            std.sys.Stdio.eprintln("examples.textured_cube window error: $kind")
             1
         }
         vk.Error { kind } => {
-            std.sys.Stdio.eprintln("vk_textured_cube vulkan error: $kind")
+            std.sys.Stdio.eprintln("examples.textured_cube vulkan error: $kind")
             1
         }
         shady.Error { diagnostic } => {
-            std.sys.Stdio.eprintln("vk_textured_cube shader error: ${diagnostic.render()}")
+            std.sys.Stdio.eprintln("examples.textured_cube shader error: ${diagnostic.render()}")
             1
         }
         image.Error.Malformed => {
-            std.sys.Stdio.eprintln("vk_textured_cube image error: malformed image")
+            std.sys.Stdio.eprintln("examples.textured_cube image error: malformed image")
             1
         }
         image.Error.Unsupported => {
-            std.sys.Stdio.eprintln("vk_textured_cube image error: unsupported image format")
+            std.sys.Stdio.eprintln("examples.textured_cube image error: unsupported image format")
             1
         }
         image.Error.PixelLimit { w, h } => {
-            std.sys.Stdio.eprintln("vk_textured_cube image error: image exceeds pixel limit (${w}x${h})")
+            std.sys.Stdio.eprintln("examples.textured_cube image error: image exceeds pixel limit (${w}x${h})")
             1
         }
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("vk_textured_cube I/O error: $kind ($path)")
+            std.sys.Stdio.eprintln("examples.textured_cube I/O error: $kind ($path)")
             1
         }
         std.Malformed { at } => {
-            std.sys.Stdio.eprintln("vk_textured_cube malformed UTF-8 at byte $at")
+            std.sys.Stdio.eprintln("examples.textured_cube malformed UTF-8 at byte $at")
             1
         }
     }

@@ -19,8 +19,8 @@ official Khronos Vulkan XML registry, covering **Vulkan 1.0 through 1.4** plus
 - [Adding it to your project](#adding-it-to-your-project)
 - [Basic usage](#basic-usage)
 - [WSI, graphics pipelines & helpers](#wsi-graphics-pipelines--helpers)
-- [Rotating 3D cube (`vk-cube`)](#rotating-3d-cube-vk-cube)
-- [Textured 3D cube (`vk-textured-cube`)](#textured-3d-cube-vk-textured-cube)
+- [Rotating 3D cube (`examples.cube.main`)](#rotating-3d-cube-examplescubemain)
+- [Textured 3D cube (`examples.textured_cube.main`)](#textured-3d-cube-examplestextured_cubemain)
 - [Memory allocator](#memory-allocator)
 - [How commands are loaded](#how-commands-are-loaded)
 - [Project structure](#project-structure)
@@ -35,14 +35,14 @@ official Khronos Vulkan XML registry, covering **Vulkan 1.0 through 1.4** plus
 git clone https://github.com/tonis2/vk.blood.git
 cd vk.blood
 blood test --show-output
-blood run vk_demo.main
+blood run examples.demo.main
 ```
 
 `blood test --show-output` runs the generator tests, `vk.Vk.Sim` simulator and
-allocator unit/property tests, and live GPU tests against your installed Vulkan
-driver.
+allocator unit/property tests, example shader/image tests, and live GPU tests
+against your installed Vulkan driver.
 
-The demo (`vk-demo`) enumerates Vulkan devices, runs a live buffer copy round
+The demo (`examples.demo.main`) enumerates Vulkan devices, runs a live buffer copy round
 trip, and verifies a device-local staged upload through `MemoryAllocator` and
 `BufferManager`.
 
@@ -77,7 +77,7 @@ Package {
 }
 ```
 
-> **Note:** Binary packages that `provide { std.Unsafe, vk.VkShim, vk.raw.VkIndirect, vk.Vk.Live(...) }` must declare both `allow_ffi: true` on the `vk` dependency and `ffi: Ffi {}` in their own `package.blood` (see `vk-demo/package.blood`).
+> **Note:** Binary packages that `provide { std.Unsafe, vk.VkShim, vk.raw.VkIndirect, vk.Vk.Live(...) }` must declare both `allow_ffi: true` on the `vk` dependency and `ffi: Ffi {}` in their own `package.blood` (see `examples/package.blood`). When a package hosts multiple Vulkan `main()` entry points, omit `entry` in `package.blood` so each `main()` can `provide { std.Unsafe }`.
 
 ---
 
@@ -138,7 +138,7 @@ defer vk.Vk.free_memory(dev, move src_mem)
 ```
 
 For a complete runnable example including command pool, fence, and command
-buffer typestate transitions, see [vk-demo/src/main.blood](vk-demo/src/main.blood).
+buffer typestate transitions, see [examples/src/demo.blood](examples/src/demo.blood).
 
 ---
 
@@ -164,54 +164,54 @@ buffer typestate transitions, see [vk-demo/src/main.blood](vk-demo/src/main.bloo
 
 ---
 
-## Rotating 3D cube (`vk-cube`)
+## Rotating 3D cube (`examples.cube.main`)
 
-`vk-cube` renders an interactive rotating colored 3D cube using:
+`examples.cube.main` renders an interactive rotating colored 3D cube using:
 
 - `vk` (workspace dependency) for Vulkan rendering, `Swapchain`, `FrameSync`, `CommandRing`, and `MemoryAllocator`
-- `shady` from [`https://github.com/tonis2/shady.blood`](https://github.com/tonis2/shady.blood) to compile `vk-cube/shaders/cube.shady` to SPIR-V at runtime
+- `shady` from [`https://github.com/tonis2/shady.blood`](https://github.com/tonis2/shady.blood) to compile `examples/shaders/cube.shady` to SPIR-V at runtime
 - `win` from [`https://github.com/tonis2/window.blood`](https://github.com/tonis2/window.blood) via `.Git` for cross-platform windowing and `VkSurfaceKHR` creation
-- Blood's first-party `math` package for `OrbitCamera` view/projection transforms
+- Blood's first-party `math` package via shared `examples.OrbitCamera`
 
 Run interactively (left-drag to orbit, scroll to zoom, Esc or close button to exit):
 
 ```bash
-blood run vk_cube.main
+blood run examples.cube.main
 ```
 
 Run a bounded smoke test presenting 10 frames and exiting (optional `--shader PATH` overrides `cube.shady`):
 
 ```bash
-blood run vk_cube.main -- --frames 10
+blood run examples.cube.main -- --frames 10
 ```
 
 > **Note:** On Linux systems where `clang` is invoked through a symlink outside `/usr` (for example, Linuxbrew on Fedora Silverblue/Atomic where `/home` links to `/var/home`), pass `BLOOD_CC="$(realpath "$(which clang)")"` when building external C FFI dependencies:
 >
 > ```bash
-> BLOOD_CC="$(realpath "$(which clang)")" blood run vk_cube.main
+> BLOOD_CC="$(realpath "$(which clang)")" blood run examples.cube.main
 > ```
 
 ---
 
-## Textured 3D cube (`vk-textured-cube`)
+## Textured 3D cube (`examples.textured_cube.main`)
 
-`vk-textured-cube` renders an interactive lit, textured 3D cube using:
+`examples.textured_cube.main` renders an interactive lit, textured 3D cube using:
 
 - `vk` (`Texture.from_rgba`, descriptor set layout/pool/set, image barriers, and `cmd_copy_buffer_to_image`)
-- `shady` to compile `vk-textured-cube/shaders/textured_cube.shady` (combined `Sampler2D` + push constants + directional lighting) at runtime
-- Blood's first-party `image` package to decode `vk-textured-cube/assets/texture.png` into RGBA8 bytes
-- `win` and `math` for windowing and `OrbitCamera` transforms
+- `shady` to compile `examples/shaders/textured_cube.shady` (combined `Sampler2D` + push constants + directional lighting) at runtime
+- Blood's first-party `image` package to decode `examples/assets/texture.png` into RGBA8 bytes
+- `win` and shared `examples.OrbitCamera`
 
 Run interactively (optional `--texture PATH` and `--shader PATH` override the default assets):
 
 ```bash
-blood run vk_textured_cube.main
+blood run examples.textured_cube.main
 ```
 
 Run a bounded smoke test presenting 10 frames and exiting:
 
 ```bash
-blood run vk_textured_cube.main -- --frames 10
+blood run examples.textured_cube.main -- --frames 10
 ```
 
 ---
@@ -267,7 +267,7 @@ Blood `@indirect` function tables:
 ## Project structure
 
 ```
-workspace.blood          Blood workspace definition (vk, vk-gen, vk-demo, vk-cube, vk-textured-cube)
+workspace.blood          Blood workspace definition (vk, vk-gen, examples)
 package.lock             Pinned dependency lockfile (xml, math, image, shady, win)
 update-bindings.sh       Fetches latest Khronos vk.xml and regenerates vk/src/gen/
 vk/
@@ -301,29 +301,20 @@ vk-gen/
     parse_vk.blood       Khronos vk.xml parser
     emit_blood.blood     Deterministic Blood code emitter
     parser_tests.blood   Generator unit tests (including MemFs determinism test)
-vk-demo/
-  package.blood          Demo manifest (vk_demo)
-  src/main.blood         Live Vulkan demo exercising copy + MemoryAllocator + BufferManager
-vk-cube/
-  package.blood          Cube example manifest (vk_cube, depends on vk, math, shady, win)
-  shaders/
-    cube.shady           Shady vertex + fragment shader compiled at runtime
-  src/
-    camera.blood         OrbitCamera using math.Mat4 and PushConstants (GpuBytes)
-    shaders.blood        Runtime shady shader loader/compiler
-    shaders_tests.blood  Shader compilation test
-    main.blood           Interactive rotating 3D Vulkan cube (--frames N, --shader PATH)
-vk-textured-cube/
-  package.blood          Textured cube manifest (vk_textured_cube, depends on vk, math, image, shady, win)
+examples/
+  package.blood          Examples manifest (no `entry`; depends on vk, math, image, shady, win)
   assets/
     texture.png          256x256 RGBA8 geometric emblem texture
   shaders/
+    cube.shady           Shady vertex + fragment shader for examples.cube
     textured_cube.shady  Shady shader with Sampler2D, push constants, and diffuse lighting
   src/
-    camera.blood         OrbitCamera and 128-byte MVP + model PushConstants (GpuBytes)
+    camera.blood         Shared OrbitCamera and Mvp / MvpModel PushConstants (GpuBytes)
     assets.blood         Runtime shady shader compiler and image PNG decoder
-    assets_tests.blood   Shader, PNG decode, and Vk.Sim textured pipeline tests
-    main.blood           Interactive textured 3D Vulkan cube (--frames N, --shader PATH, --texture PATH)
+    demo.blood           Live Vulkan demo (examples.demo.main)
+    cube.blood           Interactive rotating 3D cube (examples.cube.main)
+    textured_cube.blood  Interactive textured 3D cube (examples.textured_cube.main)
+    examples_tests.blood Shader, PNG decode, and Vk.Sim textured pipeline tests
 ```
 
 ---

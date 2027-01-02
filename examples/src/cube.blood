@@ -1,4 +1,4 @@
-namespace vk_cube
+namespace examples.cube
 
 @derive(Copy)
 priv struct Vertex {
@@ -96,7 +96,7 @@ priv fn parse_cli(args: Vec<str>) -> CliOptions {
 }
 
 priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, std.sys.Stdio } fails { win.Error, vk.Error, shady.Error, std.sys.IoError, std.Malformed } {
-    let compiled = compile_cube_shader(opts.shader_path)?
+    let compiled = examples.compile_cube_shader(opts.shader_path)?
     for w in compiled.warnings {
         std.sys.Stdio.eprintln(w.render())
     }
@@ -138,7 +138,7 @@ priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, st
 
     let queue = vk.Vk.get_device_queue(dev, sel.graphics_family, 0)?
     std.sys.Stdio.write_out(
-        "vk-cube: backend=$backend GPU=\"${pinfo.name}\" initial=${init_state.physical_width()}x${init_state.physical_height()}\n"
+        "examples.cube: backend=$backend GPU=\"${pinfo.name}\" initial=${init_state.physical_width()}x${init_state.physical_height()}\n"
     )?
 
     let init_w: u32 = if init_state.physical_width() > 0 { init_state.physical_width() } else { 800 }
@@ -184,7 +184,7 @@ priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, st
         push_constants: [vk.PushConstantRangeDesc {
             stage_flags: vk.raw.SHADER_STAGE_VERTEX_BIT
             offset: 0
-            size: vk.GpuBytes.gpu_stride<PushConstants>().to_u32()
+            size: vk.GpuBytes.gpu_stride<examples.MvpPushConstants>().to_u32()
         }]
     })?
     defer vk.Vk.destroy_pipeline_layout(dev, move layout)
@@ -203,7 +203,7 @@ priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, st
     defer vk.Vk.destroy_pipeline(dev, move pipe)
     defer vk.wait_idle_quiet(dev)
 
-    let cam = OrbitCamera { aspect: sc.extent().width.to_f32() / sc.extent().height.to_f32() }
+    let cam = examples.OrbitCamera { aspect: sc.extent().width.to_f32() / sc.extent().height.to_f32() }
     let spin: f32 = 0.0
     let rendered: u64 = 0
 
@@ -241,7 +241,7 @@ priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, st
 
         let ext = sc.extent()
         cam.set_aspect(ext.width.to_f32(), ext.height.to_f32())
-        let mvp = PushConstants { mvp: cam.mvp_matrix(spin) }
+        let mvp = examples.MvpPushConstants { mvp: cam.mvp_matrix(spin) }
         spin += 0.018
 
         let clear = vk.ClearColor { r: 0.07, g: 0.08, b: 0.11, a: 1.0 }
@@ -271,7 +271,7 @@ priv fn run_cube(opts: CliOptions) needs { win.WindowHost, vk.Vk, std.sys.Fs, st
     }
 
     vk.Vk.device_wait_idle(dev)?
-    std.sys.Stdio.write_out("vk-cube: rendered and presented $rendered frame(s)\n")?
+    std.sys.Stdio.write_out("examples.cube: rendered and presented $rendered frame(s)\n")?
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -285,23 +285,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     } catch {
         win.Error { kind } => {
-            std.sys.Stdio.eprintln("vk_cube window error: $kind")
+            std.sys.Stdio.eprintln("examples.cube window error: $kind")
             1
         }
         vk.Error { kind } => {
-            std.sys.Stdio.eprintln("vk_cube vulkan error: $kind")
+            std.sys.Stdio.eprintln("examples.cube vulkan error: $kind")
             1
         }
         shady.Error { diagnostic } => {
-            std.sys.Stdio.eprintln("vk_cube shader error: ${diagnostic.render()}")
+            std.sys.Stdio.eprintln("examples.cube shader error: ${diagnostic.render()}")
             1
         }
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("vk_cube I/O error: $kind ($path)")
+            std.sys.Stdio.eprintln("examples.cube I/O error: $kind ($path)")
             1
         }
         std.Malformed { at } => {
-            std.sys.Stdio.eprintln("vk_cube malformed UTF-8 at byte $at")
+            std.sys.Stdio.eprintln("examples.cube malformed UTF-8 at byte $at")
             1
         }
     }

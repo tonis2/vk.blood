@@ -298,7 +298,6 @@ pub fn GlobalTable.load(gipa: u64) -> GlobalTable needs { std.Unsafe, VkIndirect
     }
 }
 
-@derive(Copy)
 pub struct InstanceTable {
     pub destroy_instance: u64 = 0u64
     pub enumerate_physical_devices: u64 = 0u64
@@ -847,7 +846,6 @@ pub fn InstanceTable.load(gipa: u64, instance: u64) -> InstanceTable needs { std
     }
 }
 
-@derive(Copy)
 pub struct DeviceTable {
     pub destroy_device: u64 = 0u64
     pub get_device_queue: u64 = 0u64
