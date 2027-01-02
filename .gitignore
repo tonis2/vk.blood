@@ -1,5 +1,5 @@
 # Downloaded Vulkan registry and local assets
-assets/
+/assets/
 
 # Build outputs and temporary files
 build/
